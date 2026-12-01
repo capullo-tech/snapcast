@@ -64,9 +64,12 @@ void Server::onPropertiesChanged(const PcmStream* pcmStream, const Properties& p
     LOG(DEBUG, LOG_TAG) << "Properties changed, stream: " << pcmStream->getName() << ", properties: " << properties.toJson().dump(3) << "\n";
 
     // Send properties to all connected control clients
-    json notification =
-        jsonrpcpp::Notification("Stream.OnProperties", jsonrpcpp::Parameter("id", pcmStream->getId(), "properties", properties.toJson())).to_json();
-    controlServer_->send(notification.dump(), nullptr);
+    if (controlServer_)
+    {
+        json notification =
+            jsonrpcpp::Notification("Stream.OnProperties", jsonrpcpp::Parameter("id", pcmStream->getId(), "properties", properties.toJson())).to_json();
+        controlServer_->send(notification.dump(), nullptr);
+    }
 }
 
 
@@ -77,8 +80,11 @@ void Server::onStateChanged(const PcmStream* pcmStream, ReaderState state)
     // clang-format on
     LOG(INFO, LOG_TAG) << "onStateChanged (" << pcmStream->getName() << "): " << state << "\n";
     //	LOG(INFO, LOG_TAG) << pcmStream->toJson().dump(4);
-    json notification = jsonrpcpp::Notification("Stream.OnUpdate", jsonrpcpp::Parameter("id", pcmStream->getId(), "stream", pcmStream->toJson())).to_json();
-    controlServer_->send(notification.dump(), nullptr);
+    if (controlServer_)
+    {
+        json notification = jsonrpcpp::Notification("Stream.OnUpdate", jsonrpcpp::Parameter("id", pcmStream->getId(), "stream", pcmStream->toJson())).to_json();
+        controlServer_->send(notification.dump(), nullptr);
+    }
     // cout << "Notification: " << notification.dump() << "\n";
 }
 
@@ -429,8 +435,7 @@ void Server::onMessageReceived(const std::shared_ptr<StreamSession>& streamSessi
 
 void Server::saveConfig(const std::chrono::milliseconds& deferred)
 {
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
+    std::lock_guard<std::mutex> lock(config_timer_mutex_);
     config_timer_.cancel();
     config_timer_.expires_after(deferred);
     config_timer_.async_wait([](const boost::system::error_code& ec)
@@ -441,6 +446,22 @@ void Server::saveConfig(const std::chrono::milliseconds& deferred)
             Config::instance().save();
         }
     });
+}
+
+
+void Server::addCustomStream(streamreader::PcmStreamPtr stream)
+{
+    if (!stream)
+        return;
+    if (streamManager_)
+    {
+        streamManager_->addStream(stream);
+        stream->start();
+    }
+    else
+    {
+        custom_streams_.push_back(std::move(stream));
+    }
 }
 
 
@@ -462,6 +483,15 @@ void Server::start()
             if (stream)
                 LOG(INFO, LOG_TAG) << "Stream: " << stream->getUri().toJson() << "\n";
         }
+        // Add pre-registered custom streams before meta sources
+        for (auto& customStream : custom_streams_)
+        {
+            PcmStreamPtr stream = streamManager_->addStream(std::move(customStream));
+            if (stream)
+                LOG(INFO, LOG_TAG) << "Custom stream: " << stream->getUri().toJson() << "\n";
+        }
+        custom_streams_.clear();
+
         // Add meta sources second
         for (const auto& sourceUri : settings_.stream.sources)
         {
@@ -488,6 +518,13 @@ void Server::start()
 
 void Server::stop()
 {
+    {
+        std::lock_guard<std::mutex> lock(config_timer_mutex_);
+        config_timer_.cancel();
+    }
+
+    custom_streams_.clear();
+
     if (streamManager_)
     {
         streamManager_->stop();
@@ -504,5 +541,10 @@ void Server::stop()
     {
         streamServer_->stop();
         streamServer_ = nullptr;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(config_timer_mutex_);
+        config_timer_.cancel();
     }
 }

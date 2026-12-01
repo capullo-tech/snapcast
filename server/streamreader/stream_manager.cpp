@@ -151,6 +151,17 @@ PcmStreamPtr StreamManager::addStream(StreamUri& streamUri, PcmStream::Source so
 
     if (stream)
     {
+        return addStream(std::move(stream));
+    }
+
+    return stream;
+}
+
+
+PcmStreamPtr StreamManager::addStream(PcmStreamPtr stream)
+{
+    if (stream)
+    {
         for (const auto& s : streams_)
         {
             if (s->getName() == stream->getName())
@@ -158,7 +169,6 @@ PcmStreamPtr StreamManager::addStream(StreamUri& streamUri, PcmStream::Source so
         }
         streams_.push_back(stream);
     }
-
     return stream;
 }
 

@@ -33,6 +33,7 @@
 
 // standard headers
 #include <atomic>
+#include <cstdint>
 #include <memory>
 
 
@@ -77,10 +78,42 @@ public:
         return format_;
     }
 
+    /// Wait-free 1 Hz playback synchronization statistics snapshot
+    struct SyncStats
+    {
+        int64_t chunk_age_us{0};    ///< latest chunk age [us]
+        int64_t mini_median_us{0};  ///< short-window median drift [us]
+        int64_t short_median_us{0}; ///< medium-window median drift [us]
+        int64_t median_us{0};       ///< long-window median drift [us]
+        int64_t time_diff_us{0};    ///< clock diff to server [us]
+        int64_t dac_latency_us{0};  ///< output DAC latency [us]
+        uint32_t buffer_size{0};    ///< samples in long-window median buffer
+        int32_t frame_delta{0};     ///< frames dropped(+) / inserted(-) in last second
+        bool hard_sync{false};      ///< whether a hard sync was triggered
+    };
+
     /// @return if chunk was avabilable within @p timeout
     bool waitForChunk(const std::chrono::milliseconds& timeout) const;
 
+    /// Read latest sync stats via lock-free seqlock if newer than @p last_seq
+    /// @return true if a new consistent snapshot was written to @p out (updating @p last_seq)
+    bool readStats(SyncStats& out, uint64_t& last_seq) const;
+
 private:
+    struct AtomicSyncStats
+    {
+        std::atomic<int64_t> chunk_age_us{0};
+        std::atomic<int64_t> mini_median_us{0};
+        std::atomic<int64_t> short_median_us{0};
+        std::atomic<int64_t> median_us{0};
+        std::atomic<int64_t> time_diff_us{0};
+        std::atomic<int64_t> dac_latency_us{0};
+        std::atomic<uint32_t> buffer_size{0};
+        std::atomic<int32_t> frame_delta{0};
+        std::atomic<bool> hard_sync{false};
+    };
+
+    void publishStats(const SyncStats& stats);
     /// Request an audio chunk from the front of the stream.
     /// @param outputBuffer will be filled with the chunk
     /// @param frames the number of requested frames
@@ -140,4 +173,8 @@ private:
 
     /// Log "failed to get chunk" only once per second
     utils::logging::TimeConditional time_cond_;
+
+    /// Wait-free seqlock for 1 Hz sync statistics
+    std::atomic<uint64_t> stats_seq_{0};
+    AtomicSyncStats stats_atomic_;
 };

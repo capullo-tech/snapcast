@@ -29,6 +29,11 @@
 // 3rd party headers
 
 // standard headers
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
 
 
 using namespace std::chrono_literals;
@@ -43,11 +48,33 @@ using namespace std::chrono_literals;
 class Controller
 {
 public:
+    /// Client lifecycle state
+    enum class State : int
+    {
+        kDisconnected = 0,
+        kConnecting = 1,
+        kConnected = 2,
+        kPlaying = 3,
+        kError = 4
+    };
+
+    /// Callback invoked on client state transitions
+    using StateCallback = std::function<void(State state, const std::string& message)>;
+    /// Callback invoked at ~1 Hz with playback synchronization statistics
+    using StatsCallback = std::function<void(const Stream::SyncStats& stats)>;
+
     /// c'tor
     Controller(boost::asio::io_context& io_context, const ClientSettings& settings);
-    /// Start thw work
+    /// Start the work
     void start();
-    // void stop();
+    /// Stop the client cleanly
+    void stop();
+    /// Switch channel mode at runtime (0 = stereo, 1 = left, 2 = right)
+    void setChannelMode(int mode);
+    /// Register state transition callback
+    void setStateCallback(StateCallback callback);
+    /// Register 1 Hz sync stats callback
+    void setStatsCallback(StatsCallback callback);
     /// @return list of supported audio backends
     static std::vector<std::string> getSupportedPlayerNames();
 
@@ -56,6 +83,9 @@ private:
     void worker();
     void reconnect();
     void browseMdns(const MdnsHandler& handler);
+    void scheduleStatsPoll();
+    void notifyState(State state, const std::string& message = "");
+    void resetPlayer();
 
     template <typename PlayerType>
     std::unique_ptr<player::Player> createPlayer(ClientSettings::Player& settings, const std::string& player_name);
@@ -68,6 +98,7 @@ private:
     boost::asio::ssl::context ssl_context_;
 #endif
     boost::asio::steady_timer timer_;
+    boost::asio::steady_timer stats_timer_;
     ClientSettings settings_;
     SampleFormat sampleFormat_;
     std::unique_ptr<ClientConnection> clientConnection_;
@@ -76,4 +107,13 @@ private:
     std::unique_ptr<player::Player> player_;
     std::unique_ptr<msg::ServerSettings> serverSettings_;
     std::unique_ptr<msg::CodecHeader> headerChunk_;
+
+    std::atomic<bool> stopping_{false};
+    std::atomic<int> channel_mode_{0};
+    std::mutex player_mutex_;
+    std::mutex callback_mutex_;
+    StateCallback state_callback_;
+    StatsCallback stats_callback_;
+    uint64_t last_stats_seq_{0};
+    player::Player::Volume last_volume_{-1.0, true};
 };

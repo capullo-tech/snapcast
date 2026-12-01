@@ -28,10 +28,12 @@
 // standard headers
 #include <cstring>
 #include <iostream>
+#ifndef SNAPCAST_IN_PROCESS
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <sys/select.h>
 #include <unistd.h>
+#endif
 
 
 using namespace std;
@@ -55,7 +57,9 @@ OboePlayer::OboePlayer(boost::asio::io_context& io_context, const ClientSettings
     else                                   channel_mode_ = 0; // stereo
     LOG(INFO, LOG_TAG) << "Initial channel mode: " << settings_.channel << " (" << channel_mode_.load() << ")\n";
 
+#ifndef SNAPCAST_IN_PROCESS
     startChannelControl();
+#endif
 
     char* env = getenv("SAMPLE_RATE");
     if (env)
@@ -69,9 +73,10 @@ OboePlayer::OboePlayer(boost::asio::io_context& io_context, const ClientSettings
 
 
     auto result = openStream();
-    LOG(INFO, LOG_TAG) << "BufferSizeInFrames: " << out_stream_->getBufferSizeInFrames() << ", FramesPerBurst: " << out_stream_->getFramesPerBurst() << "\n";
-    if (result != oboe::Result::OK)
+    if (result != oboe::Result::OK || !out_stream_)
         LOG(ERROR, LOG_TAG) << "Error building AudioStream: " << oboe::convertToText(result) << "\n";
+    else
+        LOG(INFO, LOG_TAG) << "BufferSizeInFrames: " << out_stream_->getBufferSizeInFrames() << ", FramesPerBurst: " << out_stream_->getFramesPerBurst() << "\n";
     LOG(INFO, LOG_TAG) << "Init done\n";
 }
 
@@ -79,16 +84,21 @@ OboePlayer::OboePlayer(boost::asio::io_context& io_context, const ClientSettings
 OboePlayer::~OboePlayer()
 {
     LOG(DEBUG, LOG_TAG) << "Destructor\n";
+#ifndef SNAPCAST_IN_PROCESS
     ctrl_running_ = false;
     if (ctrl_thread_.joinable())
         ctrl_thread_.join();
+#endif
     stop();
-    auto result = out_stream_->stop(std::chrono::nanoseconds(100ms).count());
-    if (result != oboe::Result::OK)
-        LOG(ERROR, LOG_TAG) << "Error in AudioStream::stop: " << oboe::convertToText(result) << "\n";
-    result = out_stream_->close();
-    if (result != oboe::Result::OK)
-        LOG(ERROR, LOG_TAG) << "Error in AudioStream::stop: " << oboe::convertToText(result) << "\n";
+    if (out_stream_)
+    {
+        auto result = out_stream_->stop(std::chrono::nanoseconds(100ms).count());
+        if (result != oboe::Result::OK)
+            LOG(ERROR, LOG_TAG) << "Error in AudioStream::stop: " << oboe::convertToText(result) << "\n";
+        result = out_stream_->close();
+        if (result != oboe::Result::OK)
+            LOG(ERROR, LOG_TAG) << "Error in AudioStream::close: " << oboe::convertToText(result) << "\n";
+    }
 }
 
 
@@ -129,6 +139,9 @@ oboe::Result OboePlayer::openStream()
                       //->setFramesPerCallback(960) // 2*192)
                       ->openStream(out_stream_);
 
+    if (result != oboe::Result::OK || !out_stream_)
+        return result;
+
     LOG(INFO, LOG_TAG) << "Hardware sample rate: " << out_stream_->getHardwareSampleRate()
                        << ", hardware format: " << oboe::convertToText(out_stream_->getHardwareFormat()) << "\n";
     if (out_stream_->getAudioApi() == oboe::AudioApi::AAudio)
@@ -154,6 +167,9 @@ bool OboePlayer::needsThread() const
 
 double OboePlayer::getCurrentOutputLatencyMillis() const
 {
+    if (!out_stream_)
+        return kDefaultLatency;
+
     // Get the time that a known audio frame was presented for playing
     auto result = out_stream_->getTimestamp(CLOCK_MONOTONIC);
     double outputLatencyMillis = kDefaultLatency;
@@ -182,6 +198,16 @@ double OboePlayer::getCurrentOutputLatencyMillis() const
 }
 
 
+void OboePlayer::setChannelMode(int mode)
+{
+    int clamped = (mode == 1 || mode == 2) ? mode : 0;
+    int prev = channel_mode_.exchange(clamped, std::memory_order_relaxed);
+    const char* name = (clamped == 1) ? "left" : (clamped == 2 ? "right" : "stereo");
+    LOG(INFO, LOG_TAG) << "Channel: " << prev << " -> " << clamped << " (" << name << ")\n";
+}
+
+
+#ifndef SNAPCAST_IN_PROCESS
 void OboePlayer::startChannelControl()
 {
     ctrl_running_ = true;
@@ -239,6 +265,7 @@ void OboePlayer::startChannelControl()
         LOG(INFO, LOG_TAG) << "Channel control thread stopped\n";
     });
 }
+#endif
 
 
 oboe::DataCallbackResult OboePlayer::onAudioReady(oboe::AudioStream* /*oboeStream*/, void* audioData, int32_t numFrames)
@@ -330,7 +357,8 @@ void OboePlayer::onErrorAfterClose(oboe::AudioStream* oboeStream, oboe::Result e
     auto result = openStream();
     if (result != oboe::Result::OK)
         LOG(ERROR, LOG_TAG) << "Error building AudioStream: " << oboe::convertToText(result) << "\n";
-    start();
+    else
+        start();
 }
 
 
@@ -338,6 +366,11 @@ void OboePlayer::start()
 {
     // Typically, start the stream after querying some stream information, as well as some input from the user
     LOG(INFO, LOG_TAG) << "Start\n";
+    if (!out_stream_)
+    {
+        LOG(ERROR, LOG_TAG) << "Cannot start: AudioStream is null\n";
+        return;
+    }
     auto result = out_stream_->requestStart();
     if (result != oboe::Result::OK)
         LOG(ERROR, LOG_TAG) << "Error in requestStart: " << oboe::convertToText(result) << "\n";
@@ -347,6 +380,8 @@ void OboePlayer::start()
 void OboePlayer::stop()
 {
     LOG(INFO, LOG_TAG) << "Stop\n";
+    if (!out_stream_)
+        return;
     auto result = out_stream_->requestStop();
     if (result != oboe::Result::OK)
         LOG(ERROR, LOG_TAG) << "Error in requestStop: " << oboe::convertToText(result) << "\n";

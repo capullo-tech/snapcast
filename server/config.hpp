@@ -439,6 +439,12 @@ public:
     /// Save config to file (json format)
     void save();
 
+    /// Reset in-memory configuration state (for in-process restart)
+    void reset();
+
+    /// Clear muted flags on all groups and clients
+    void clearMutedFlags();
+
     /// Set directory and user/group of persistent "server.json"
     void init(const std::string& root_directory = "", const std::string& user = "", const std::string& group = "");
 

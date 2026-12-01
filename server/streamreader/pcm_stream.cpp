@@ -248,6 +248,7 @@ void PcmStream::start()
 void PcmStream::stop()
 {
     active_ = false;
+    property_timer_.cancel();
     setState(ReaderState::kIdle);
 }
 
@@ -371,6 +372,12 @@ json PcmStream::toJson() const
 void PcmStream::addListener(PcmStream::Listener* pcmListener)
 {
     pcmListeners_.push_back(pcmListener);
+}
+
+
+void PcmStream::setStreamControl(std::unique_ptr<StreamControl> ctrl)
+{
+    stream_ctrl_ = std::move(ctrl);
 }
 
 

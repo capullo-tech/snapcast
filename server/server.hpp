@@ -38,6 +38,8 @@
 
 // standard headers
 #include <memory>
+#include <mutex>
+#include <vector>
 
 
 using acceptor_ptr = std::unique_ptr<tcp::acceptor>;
@@ -62,6 +64,19 @@ public:
     void start();
     /// Stop the server (control server, stream server and stream manager)
     void stop();
+
+    /// Add a custom PcmStream (before or after start())
+    void addCustomStream(streamreader::PcmStreamPtr stream);
+    /// @return this Server as a PcmStream::Listener
+    streamreader::PcmStream::Listener* asPcmListener()
+    {
+        return this;
+    }
+    /// @return the StreamManager (non-null while started)
+    streamreader::StreamManager* getStreamManager() const
+    {
+        return streamManager_.get();
+    }
 
 private:
     /// Implementation of StreamMessageReceiver
@@ -91,11 +106,13 @@ private:
 
     boost::asio::io_context& io_context_;
     boost::asio::steady_timer config_timer_;
+    std::mutex config_timer_mutex_;
 
     ServerSettings settings_;
     Queue<std::shared_ptr<msg::BaseMessage>> messages_;
     std::unique_ptr<ControlServer> controlServer_;
     std::unique_ptr<StreamServer> streamServer_;
     std::unique_ptr<StreamManager> streamManager_;
+    std::vector<streamreader::PcmStreamPtr> custom_streams_;
     ControlRequestFactory request_factory_;
 };

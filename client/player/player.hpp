@@ -77,6 +77,12 @@ public:
         onVolumeChanged_ = callback;
     }
 
+    /// Set runtime channel mode (0 = stereo, 1 = left, 2 = right)
+    virtual void setChannelMode(int mode)
+    {
+        std::ignore = mode;
+    }
+
 protected:
     /// will be run in a thread if needsThread is true
     virtual void worker();
