@@ -21,11 +21,15 @@
 
 // local headers
 #include "common/aixlog.hpp"
+#ifdef HAS_SUBPROCESS_STREAMS
 #include "common/snap_exception.hpp"
 #include "common/utils/file_utils.hpp"
 
 // 3rd party headers
 #include <boost/asio/read_until.hpp>
+#else
+#include <boost/asio/post.hpp>
+#endif
 
 // standard headers
 #include <memory>
@@ -129,6 +133,7 @@ void StreamControl::onLog(std::string message)
 
 
 
+#ifdef HAS_SUBPROCESS_STREAMS
 ScriptStreamControl::ScriptStreamControl(const boost::asio::any_io_executor& executor, const std::filesystem::path& plugin_dir, std::string script,
                                          std::string params)
     : StreamControl(executor), script_(std::move(script)), params_(std::move(params))
@@ -230,6 +235,7 @@ void ScriptStreamControl::stdoutReadLine()
         stdoutReadLine();
     });
 }
+#endif
 
 
 } // namespace streamreader

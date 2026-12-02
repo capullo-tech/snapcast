@@ -33,7 +33,7 @@
 #include <thread>
 
 
-#if !defined(WINDOWS)
+#if !defined(WINDOWS) && defined(HAS_SUBPROCESS_STREAMS)
 #define SUPPORTS_VOLUME_SCRIPT
 #endif
 

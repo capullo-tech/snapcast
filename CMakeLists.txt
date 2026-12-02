@@ -26,6 +26,16 @@ option(WERROR "Treat warnings as errors" OFF)
 if(BUILD_ANDROID_JNI)
   add_compile_definitions(SNAPCAST_IN_PROCESS)
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  set(_default_subprocess_streams OFF)
+else()
+  set(_default_subprocess_streams ON)
+endif()
+
+option(BUILD_WITH_SUBPROCESS_STREAMS
+       "Build subprocess-based stream readers and script controls (boost::process)"
+       ${_default_subprocess_streams})
+if(BUILD_WITH_SUBPROCESS_STREAMS)
+  add_compile_definitions(HAS_SUBPROCESS_STREAMS)
 endif()
 
 option(ASAN "Enable AddressSanitizer" OFF)

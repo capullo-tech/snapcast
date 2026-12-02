@@ -20,7 +20,11 @@
 #include "stream_manager.hpp"
 
 // local headers
+#ifdef HAS_SUBPROCESS_STREAMS
 #include "airplay_stream.hpp"
+#include "librespot_stream.hpp"
+#include "process_stream.hpp"
+#endif
 #ifdef HAS_ALSA
 #include "alsa_stream.hpp"
 #endif
@@ -33,10 +37,8 @@
 #include "common/snap_exception.hpp"
 #include "common/str_compat.hpp"
 #include "file_stream.hpp"
-#include "librespot_stream.hpp"
 #include "meta_stream.hpp"
 #include "pipe_stream.hpp"
-#include "process_stream.hpp"
 #include "tcp_stream.hpp"
 
 // 3rd party headers
@@ -100,6 +102,7 @@ PcmStreamPtr StreamManager::addStream(StreamUri& streamUri, PcmStream::Source so
         stream = make_shared<AlsaStream>(listener, io_context_, settings_, streamUri, source);
     }
 #endif
+#ifdef HAS_SUBPROCESS_STREAMS
     else if ((streamUri.scheme == "spotify") || (streamUri.scheme == "librespot"))
     {
         // Overwrite sample format here instead of inside the constructor, to make sure
@@ -116,14 +119,17 @@ PcmStreamPtr StreamManager::addStream(StreamUri& streamUri, PcmStream::Source so
         streamUri.query[kUriSampleFormat] = "44100:16:2";
         stream = make_shared<AirplayStream>(listener, io_context_, settings_, streamUri, source);
     }
+#endif
     else if (streamUri.scheme == "file")
     {
         stream = make_shared<FileStream>(listener, io_context_, settings_, streamUri, source);
     }
+#ifdef HAS_SUBPROCESS_STREAMS
     else if (streamUri.scheme == "process")
     {
         stream = make_shared<ProcessStream>(listener, io_context_, settings_, streamUri, source);
     }
+#endif
     else if (streamUri.scheme == "tcp")
     {
         stream = make_shared<TcpStream>(listener, io_context_, settings_, streamUri, source);

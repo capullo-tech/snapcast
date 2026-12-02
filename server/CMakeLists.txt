@@ -22,13 +22,19 @@ set(SERVER_SOURCES
     streamreader/tcp_stream.cpp
     streamreader/pipe_stream.cpp
     streamreader/file_stream.cpp
+    streamreader/meta_stream.cpp
+    streamreader/properties.cpp
+    streamreader/metadata.cpp)
+
+if(BUILD_WITH_SUBPROCESS_STREAMS)
+  list(
+    APPEND
+    SERVER_SOURCES
     streamreader/airplay_stream.cpp
     streamreader/librespot_stream.cpp
-    streamreader/meta_stream.cpp
     streamreader/watchdog.cpp
-    streamreader/properties.cpp
-    streamreader/metadata.cpp
     streamreader/process_stream.cpp)
+endif()
 
 set(SERVER_LIBRARIES ${CMAKE_THREAD_LIBS_INIT} ${ATOMIC_LIBRARY} common)
 
