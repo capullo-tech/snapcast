@@ -23,6 +23,9 @@
 // prototype/interface header file
 #include "controller.hpp"
 
+// 3rd party headers
+#include <boost/asio/post.hpp>
+
 // local headers
 #include "decoder/null_decoder.hpp"
 #include "decoder/pcm_decoder.hpp"
@@ -88,7 +91,7 @@ Controller::Controller(boost::asio::io_context& io_context, const ClientSettings
 #ifdef HAS_OPENSSL
       ssl_context_(boost::asio::ssl::context::tlsv12_client),
 #endif
-      timer_(io_context), stats_timer_(io_context), settings_(settings), stream_(nullptr), decoder_(nullptr), player_(nullptr), serverSettings_(nullptr)
+      timer_(io_context), stats_timer_(io_context), pcm_tap_timer_(io_context), settings_(settings), stream_(nullptr), decoder_(nullptr), player_(nullptr), serverSettings_(nullptr)
 {
     if (settings_.player.channel == "left")
         channel_mode_ = 1;
@@ -190,6 +193,79 @@ void Controller::setStatsCallback(StatsCallback callback)
 {
     std::lock_guard<std::mutex> lock(callback_mutex_);
     stats_callback_ = std::move(callback);
+}
+
+
+void Controller::setTimeSyncCallback(TimeSyncCallback callback)
+{
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    time_sync_callback_ = std::move(callback);
+}
+
+
+void Controller::setPcmTapCallback(PcmTapCallback callback)
+{
+    const bool enable = static_cast<bool>(callback);
+    {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        pcm_tap_callback_ = std::move(callback);
+    }
+    pcm_tap_armed_.store(enable, std::memory_order_release);
+
+    if (stopping_)
+        return;
+
+    boost::asio::post(io_context_, [this, enable]()
+    {
+        if (stopping_)
+            return;
+        if (stream_)
+            stream_->setPcmTapEnabled(enable);
+        if (enable)
+        {
+            if (pcm_tap_buf_.empty())
+                pcm_tap_buf_.resize(48000); // ~250 ms @ 48 kHz 16-bit stereo
+            schedulePcmTapPoll();
+        }
+        else
+        {
+            pcm_tap_timer_.cancel();
+        }
+    });
+}
+
+
+void Controller::schedulePcmTapPoll()
+{
+    if (stopping_ || !pcm_tap_armed_.load(std::memory_order_acquire))
+        return;
+
+    pcm_tap_timer_.expires_after(20ms);
+    pcm_tap_timer_.async_wait([this](const boost::system::error_code& ec)
+    {
+        if (ec || stopping_ || !pcm_tap_armed_.load(std::memory_order_acquire))
+            return;
+
+        if (stream_)
+        {
+            SampleFormat fmt;
+            size_t n = stream_->drainPcmTap(pcm_tap_buf_.data(), pcm_tap_buf_.size(), fmt);
+            while (n > 0)
+            {
+                PcmTapCallback cb;
+                {
+                    std::lock_guard<std::mutex> lock(callback_mutex_);
+                    cb = pcm_tap_callback_;
+                }
+                if (cb)
+                    cb(pcm_tap_buf_.data(), n, fmt);
+                if (stopping_ || !pcm_tap_armed_.load(std::memory_order_acquire))
+                    return;
+                n = stream_->drainPcmTap(pcm_tap_buf_.data(), pcm_tap_buf_.size(), fmt);
+            }
+        }
+        schedulePcmTapPoll();
+    });
 }
 
 
@@ -347,6 +423,8 @@ void Controller::getNextMessage()
 
                 stream_ = make_shared<Stream>(sampleFormat_, settings_.player.sample_format);
                 stream_->setBufferLen(std::max(0, serverSettings_->getBufferMs() - serverSettings_->getLatency() - settings_.player.latency));
+                if (pcm_tap_armed_.load(std::memory_order_acquire))
+                    stream_->setPcmTapEnabled(true);
 
                 std::unique_ptr<Player> new_player;
 #ifdef HAS_ALSA
@@ -467,8 +545,17 @@ void Controller::sendTimeSyncMessage(int quick_syncs)
         if (quick_syncs > 0)
         {
             if (--quick_syncs == 0)
-                LOG(INFO, LOG_TAG) << "diff to server [ms]: "
-                                   << static_cast<float>(TimeProvider::getInstance().getDiffToServer<chronos::usec>().count()) / 1000.f << "\n";
+            {
+                const double diff_ms = static_cast<double>(TimeProvider::getInstance().getDiffToServer<chronos::usec>().count()) / 1000.0;
+                LOG(INFO, LOG_TAG) << "diff to server [ms]: " << static_cast<float>(diff_ms) << "\n";
+                TimeSyncCallback cb;
+                {
+                    std::lock_guard<std::mutex> lock(callback_mutex_);
+                    cb = time_sync_callback_;
+                }
+                if (cb)
+                    cb(diff_ms);
+            }
             next = 100us;
         }
         timer_.expires_after(next);
@@ -582,6 +669,10 @@ void Controller::stop()
     LOG(DEBUG, LOG_TAG) << "Stopping\n";
     timer_.cancel();
     stats_timer_.cancel();
+    pcm_tap_timer_.cancel();
+    pcm_tap_armed_.store(false, std::memory_order_release);
+    if (stream_)
+        stream_->setPcmTapEnabled(false);
     if (clientConnection_)
         clientConnection_->disconnect();
     resetPlayer();

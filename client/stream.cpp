@@ -485,7 +485,85 @@ bool Stream::getPlayerChunkOrSilence(void* outputBuffer, const chronos::usec& ou
         LOG(DEBUG, LOG_TAG) << time_cond_ << "Failed to get chunk, returning silence\n";
         getSilentPlayerChunk(outputBuffer, frames);
     }
+    writePcmTap(outputBuffer, static_cast<size_t>(frames) * format_.frameSize());
     return result;
+}
+
+
+void Stream::setPcmTapEnabled(bool enabled)
+{
+    if (enabled)
+    {
+        std::lock_guard<std::mutex> lock(pcm_tap_alloc_mutex_);
+        if (!pcm_tap_ring_)
+            pcm_tap_ring_ = std::make_unique<uint8_t[]>(kPcmTapCapacity);
+        // Discard any stale bytes from a previous tap session before arming.
+        pcm_tap_read_.store(pcm_tap_write_.load(std::memory_order_acquire), std::memory_order_release);
+        pcm_tap_enabled_.store(true, std::memory_order_release);
+    }
+    else
+    {
+        pcm_tap_enabled_.store(false, std::memory_order_release);
+    }
+}
+
+
+void Stream::writePcmTap(const void* data, size_t bytes)
+{
+    if (!pcm_tap_enabled_.load(std::memory_order_acquire) || data == nullptr || bytes == 0)
+        return;
+
+    const uint64_t r = pcm_tap_read_.load(std::memory_order_acquire);
+    const uint64_t w = pcm_tap_write_.load(std::memory_order_relaxed);
+    const size_t used = static_cast<size_t>(w - r);
+    if (used >= kPcmTapCapacity)
+        return; // Consumer fell behind; drop wait-free instead of blocking audio thread
+
+    const size_t free_space = kPcmTapCapacity - used;
+    const size_t frame_sz = std::max<size_t>(1, format_.frameSize());
+    size_t to_write = std::min(bytes, free_space);
+    to_write -= (to_write % frame_sz);
+    if (to_write == 0)
+        return;
+
+    const size_t pos = static_cast<size_t>(w & kPcmTapMask);
+    const size_t first = std::min(to_write, kPcmTapCapacity - pos);
+    std::memcpy(pcm_tap_ring_.get() + pos, data, first);
+    const size_t second = to_write - first;
+    if (second > 0)
+        std::memcpy(pcm_tap_ring_.get(), static_cast<const uint8_t*>(data) + first, second);
+
+    pcm_tap_write_.store(w + to_write, std::memory_order_release);
+}
+
+
+size_t Stream::drainPcmTap(uint8_t* dst, size_t maxBytes, SampleFormat& outFormat)
+{
+    outFormat = format_;
+    if (!pcm_tap_enabled_.load(std::memory_order_acquire) || dst == nullptr || maxBytes == 0)
+        return 0;
+
+    const uint64_t w = pcm_tap_write_.load(std::memory_order_acquire);
+    const uint64_t r = pcm_tap_read_.load(std::memory_order_relaxed);
+    const size_t avail = static_cast<size_t>(w - r);
+    if (avail == 0)
+        return 0;
+
+    const size_t frame_sz = std::max<size_t>(1, format_.frameSize());
+    size_t to_read = std::min(avail, maxBytes);
+    to_read -= (to_read % frame_sz);
+    if (to_read == 0)
+        return 0;
+
+    const size_t pos = static_cast<size_t>(r & kPcmTapMask);
+    const size_t first = std::min(to_read, kPcmTapCapacity - pos);
+    std::memcpy(dst, pcm_tap_ring_.get() + pos, first);
+    const size_t second = to_read - first;
+    if (second > 0)
+        std::memcpy(dst + first, pcm_tap_ring_.get(), second);
+
+    pcm_tap_read_.store(r + to_read, std::memory_order_release);
+    return to_read;
 }
 
 
