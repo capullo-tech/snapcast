@@ -62,6 +62,8 @@ public:
     using StateCallback = std::function<void(State state, const std::string& message)>;
     /// Callback invoked at ~1 Hz with playback synchronization statistics
     using StatsCallback = std::function<void(const Stream::SyncStats& stats)>;
+    /// Callback invoked on a non-real-time thread with pre-volume tapped playback PCM
+    using PcmTapCallback = std::function<void(const uint8_t* data, size_t bytes, const SampleFormat& format)>;
 
     /// c'tor
     Controller(boost::asio::io_context& io_context, const ClientSettings& settings);
@@ -75,6 +77,8 @@ public:
     void setStateCallback(StateCallback callback);
     /// Register 1 Hz sync stats callback
     void setStatsCallback(StatsCallback callback);
+    /// Register or clear (pass nullptr) a non-blocking pre-volume PCM tap callback
+    void setPcmTapCallback(PcmTapCallback callback);
     /// @return list of supported audio backends
     static std::vector<std::string> getSupportedPlayerNames();
 
@@ -84,6 +88,7 @@ private:
     void reconnect();
     void browseMdns(const MdnsHandler& handler);
     void scheduleStatsPoll();
+    void schedulePcmTapPoll();
     void notifyState(State state, const std::string& message = "");
     void resetPlayer();
 
@@ -99,6 +104,7 @@ private:
 #endif
     boost::asio::steady_timer timer_;
     boost::asio::steady_timer stats_timer_;
+    boost::asio::steady_timer pcm_tap_timer_;
     ClientSettings settings_;
     SampleFormat sampleFormat_;
     std::unique_ptr<ClientConnection> clientConnection_;
@@ -110,10 +116,13 @@ private:
 
     std::atomic<bool> stopping_{false};
     std::atomic<int> channel_mode_{0};
+    std::atomic<bool> pcm_tap_armed_{false};
     std::mutex player_mutex_;
     std::mutex callback_mutex_;
     StateCallback state_callback_;
     StatsCallback stats_callback_;
+    PcmTapCallback pcm_tap_callback_;
+    std::vector<uint8_t> pcm_tap_buf_;
     uint64_t last_stats_seq_{0};
     player::Player::Volume last_volume_{-1.0, true};
 };

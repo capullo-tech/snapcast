@@ -99,6 +99,13 @@ public:
     /// @return true if a new consistent snapshot was written to @p out (updating @p last_seq)
     bool readStats(SyncStats& out, uint64_t& last_seq) const;
 
+    /// Enable or disable wait-free PCM tapping on the real-time audio callback thread.
+    void setPcmTapEnabled(bool enabled);
+
+    /// Drain up to @p maxBytes of tapped pre-volume PCM into @p dst (non-blocking, single consumer).
+    /// @return bytes written into @p dst, and populates @p outFormat with the stream output format.
+    size_t drainPcmTap(uint8_t* dst, size_t maxBytes, SampleFormat& outFormat);
+
 private:
     struct AtomicSyncStats
     {
@@ -177,4 +184,14 @@ private:
     /// Wait-free seqlock for 1 Hz sync statistics
     std::atomic<uint64_t> stats_seq_{0};
     AtomicSyncStats stats_atomic_;
+
+    /// Lock-free SPSC ring buffer for wait-free pre-volume PCM tapping
+    static constexpr size_t kPcmTapCapacity = 1u << 18; // 256 KiB (~1.36 s @ 48 kHz 16-bit stereo)
+    static constexpr size_t kPcmTapMask = kPcmTapCapacity - 1;
+    void writePcmTap(const void* data, size_t bytes);
+    std::atomic<bool> pcm_tap_enabled_{false};
+    std::atomic<uint64_t> pcm_tap_write_{0};
+    std::atomic<uint64_t> pcm_tap_read_{0};
+    std::unique_ptr<uint8_t[]> pcm_tap_ring_;
+    std::mutex pcm_tap_alloc_mutex_;
 };
