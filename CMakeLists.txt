@@ -204,7 +204,7 @@ endif(${BIGENDIAN})
 
 # Check dependencies
 
-if(NOT WIN32) # no PkgConfig on Windows...
+if(NOT WIN32 AND NOT ANDROID) # no PkgConfig on Windows or Android (Android uses Prefab)
   find_package(PkgConfig REQUIRED)
 endif()
 
