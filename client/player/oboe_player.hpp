@@ -50,6 +50,7 @@ public:
 
     void start() override;
     void stop() override;
+    void setChannelMode(int mode) override;
 
 protected:
     /// AudioStreamDataCallback::onAudioReady override
@@ -75,12 +76,13 @@ protected:
     /// Audio data buffer used for chaning the bit depth
     std::vector<char> audio_data_;
 
-    // CAPULLO: runtime channel control via abstract Unix socket "snapclient_channel"
-    // 0 = stereo, 1 = left, 2 = right
+    // CAPULLO: runtime channel mode (0 = stereo, 1 = left, 2 = right)
     std::atomic<int> channel_mode_{0};
+#ifndef SNAPCAST_IN_PROCESS
     std::atomic<bool> ctrl_running_{false};
     std::thread ctrl_thread_;
     void startChannelControl();
+#endif
 };
 
 } // namespace player

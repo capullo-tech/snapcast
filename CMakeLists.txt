@@ -20,7 +20,23 @@ set(PROJECT_URL "https://github.com/badaix/snapcast")
 option(BUILD_SHARED_LIBS "Build snapcast in a shared context" ON)
 option(BUILD_STATIC_LIBS "Build snapcast in a static context" ON)
 option(BUILD_TESTS "Build tests (in test/snapcast_test)" OFF)
+option(BUILD_ANDROID_JNI "Build static core libraries for in-process JNI integration" OFF)
 option(WERROR "Treat warnings as errors" OFF)
+
+if(BUILD_ANDROID_JNI)
+  add_compile_definitions(SNAPCAST_IN_PROCESS)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  set(_default_subprocess_streams OFF)
+else()
+  set(_default_subprocess_streams ON)
+endif()
+
+option(BUILD_WITH_SUBPROCESS_STREAMS
+       "Build subprocess-based stream readers and script controls (boost::process)"
+       ${_default_subprocess_streams})
+if(BUILD_WITH_SUBPROCESS_STREAMS)
+  add_compile_definitions(HAS_SUBPROCESS_STREAMS)
+endif()
 
 option(ASAN "Enable AddressSanitizer" OFF)
 option(TSAN "Enable ThreadSanitizer" OFF)
@@ -157,7 +173,7 @@ set(INCLUDE_DIRS "${PROJECT_SOURCE_DIR}" "${CMAKE_INSTALL_INCLUDEDIR}")
 set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${PROJECT_SOURCE_DIR}/cmake/")
 add_compile_definitions(VERSION="${PROJECT_VERSION}")
 
-if(NOT ANDROID)
+if(NOT ANDROID AND NOT BUILD_ANDROID_JNI)
   set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/bin)
   set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/bin)
@@ -188,7 +204,7 @@ endif(${BIGENDIAN})
 
 # Check dependencies
 
-if(NOT WIN32) # no PkgConfig on Windows...
+if(NOT WIN32 AND NOT ANDROID) # no PkgConfig on Windows or Android (Android uses Prefab)
   find_package(PkgConfig REQUIRED)
 endif()
 
@@ -313,20 +329,28 @@ if(NOT ANDROID)
   find_package(Boost 1.74 REQUIRED)
 else()
   find_package(oboe REQUIRED CONFIG)
-  find_package(flac REQUIRED CONFIG)
-  find_package(ogg REQUIRED CONFIG)
-  find_package(opus REQUIRED CONFIG)
   find_package(soxr REQUIRED CONFIG)
-  find_package(tremor REQUIRED CONFIG)
   find_package(boost REQUIRED CONFIG)
 
   add_compile_definitions(HAS_OBOE)
   add_compile_definitions(HAS_OPENSL)
-  add_compile_definitions(HAS_FLAC)
-  add_compile_definitions(HAS_OGG)
-  add_compile_definitions(HAS_OPUS)
   add_compile_definitions(HAS_SOXR)
-  add_compile_definitions(HAS_TREMOR)
+
+  if(BUILD_WITH_FLAC)
+    find_package(flac REQUIRED CONFIG)
+    add_compile_definitions(HAS_FLAC)
+  endif()
+
+  if(BUILD_WITH_VORBIS)
+    find_package(ogg REQUIRED CONFIG)
+    find_package(vorbis REQUIRED CONFIG)
+    add_compile_definitions(HAS_OGG HAS_VORBIS)
+  endif()
+
+  if(BUILD_WITH_OPUS)
+    find_package(opus REQUIRED CONFIG)
+    add_compile_definitions(HAS_OPUS)
+  endif()
 endif()
 
 if(BUILD_WITH_SSL)

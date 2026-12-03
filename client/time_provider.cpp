@@ -27,9 +27,18 @@
 
 static constexpr auto LOG_TAG = "TimeProvider";
 
-TimeProvider::TimeProvider() : diffToServer_(0)
+TimeProvider::TimeProvider() : diffToServer_(0), lastTimeSync_(std::chrono::system_clock::now())
 {
     diffBuffer_.setSize(200);
+}
+
+
+void TimeProvider::reset()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    diffBuffer_.clear();
+    diffToServer_.store(0);
+    lastTimeSync_ = std::chrono::system_clock::now();
 }
 
 
@@ -46,9 +55,9 @@ void TimeProvider::setDiff(const tv& c2s, const tv& s2c)
 void TimeProvider::setDiffToServer(double ms)
 {
     using namespace std::chrono_literals;
+    std::lock_guard<std::mutex> lock(mutex_);
     auto now = std::chrono::system_clock::now();
-    static auto lastTimeSync = now;
-    auto diff = chronos::abs(now - lastTimeSync);
+    auto diff = chronos::abs(now - lastTimeSync_);
 
     /// clear diffBuffer if last update is older than a minute
     if (!diffBuffer_.empty() && (diff > 60s))
@@ -57,7 +66,7 @@ void TimeProvider::setDiffToServer(double ms)
         diffToServer_ = static_cast<chronos::usec::rep>(ms * 1000);
         diffBuffer_.clear();
     }
-    lastTimeSync = now;
+    lastTimeSync_ = now;
 
     diffBuffer_.add(static_cast<chronos::usec::rep>(ms * 1000));
     diffToServer_ = diffBuffer_.median();

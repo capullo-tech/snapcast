@@ -88,8 +88,14 @@ Controller::Controller(boost::asio::io_context& io_context, const ClientSettings
 #ifdef HAS_OPENSSL
       ssl_context_(boost::asio::ssl::context::tlsv12_client),
 #endif
-      timer_(io_context), settings_(settings), stream_(nullptr), decoder_(nullptr), player_(nullptr), serverSettings_(nullptr)
+      timer_(io_context), stats_timer_(io_context), settings_(settings), stream_(nullptr), decoder_(nullptr), player_(nullptr), serverSettings_(nullptr)
 {
+    if (settings_.player.channel == "left")
+        channel_mode_ = 1;
+    else if (settings_.player.channel == "right")
+        channel_mode_ = 2;
+    else
+        channel_mode_ = 0;
 #ifdef HAS_OPENSSL
     if (settings.server.isSsl())
     {
@@ -173,13 +179,98 @@ std::vector<std::string> Controller::getSupportedPlayerNames()
 }
 
 
+void Controller::setStateCallback(StateCallback callback)
+{
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    state_callback_ = std::move(callback);
+}
+
+
+void Controller::setStatsCallback(StatsCallback callback)
+{
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    stats_callback_ = std::move(callback);
+}
+
+
+void Controller::notifyState(State state, const std::string& message)
+{
+    StateCallback cb;
+    {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        cb = state_callback_;
+    }
+    if (cb)
+        cb(state, message);
+}
+
+
+void Controller::setChannelMode(int mode)
+{
+    int clamped = (mode == 1 || mode == 2) ? mode : 0;
+    channel_mode_.store(clamped, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(player_mutex_);
+    if (player_)
+        player_->setChannelMode(clamped);
+}
+
+
+void Controller::resetPlayer()
+{
+    std::unique_ptr<player::Player> old_player;
+    {
+        std::lock_guard<std::mutex> lock(player_mutex_);
+        old_player = std::move(player_);
+    }
+    if (old_player)
+        old_player->stop();
+}
+
+
+void Controller::scheduleStatsPoll()
+{
+    if (stopping_)
+        return;
+
+    stats_timer_.expires_after(1s);
+    stats_timer_.async_wait([this](const boost::system::error_code& ec)
+    {
+        if (ec || stopping_)
+            return;
+
+        if (stream_)
+        {
+            Stream::SyncStats stats;
+            if (stream_->readStats(stats, last_stats_seq_))
+            {
+                StatsCallback cb;
+                {
+                    std::lock_guard<std::mutex> lock(callback_mutex_);
+                    cb = stats_callback_;
+                }
+                if (cb)
+                    cb(stats);
+            }
+        }
+        scheduleStatsPoll();
+    });
+}
+
+
 void Controller::getNextMessage()
 {
+    if (stopping_ || !clientConnection_)
+        return;
+
     clientConnection_->getNextMessage([this](const boost::system::error_code& ec, std::unique_ptr<msg::BaseMessage> response)
     {
+        if (stopping_)
+            return;
+
         if (ec)
         {
             LOG(ERROR, LOG_TAG) << "Error receiving next message: " << ec << "\n";
+            notifyState(State::kDisconnected, ec.message());
             reconnect();
             return;
         }
@@ -212,111 +303,132 @@ void Controller::getNextMessage()
             serverSettings_ = msg::message_cast<msg::ServerSettings>(std::move(response));
             LOG(INFO, LOG_TAG) << "ServerSettings - buffer: " << serverSettings_->getBufferMs() << ", latency: " << serverSettings_->getLatency()
                                << ", volume: " << serverSettings_->getVolume() << ", muted: " << serverSettings_->isMuted() << "\n";
-            if (stream_ && player_)
+            if (stream_)
+            {
+                stream_->setBufferLen(std::max(0, serverSettings_->getBufferMs() - serverSettings_->getLatency() - settings_.player.latency));
+            }
+            std::lock_guard<std::mutex> lock(player_mutex_);
+            if (player_)
             {
                 player_->setVolume({serverSettings_->getVolume() / 100., serverSettings_->isMuted()});
-                stream_->setBufferLen(std::max(0, serverSettings_->getBufferMs() - serverSettings_->getLatency() - settings_.player.latency));
             }
         }
         else if (response->type == message_type::kCodecHeader)
         {
-            headerChunk_ = msg::message_cast<msg::CodecHeader>(std::move(response));
-            decoder_.reset(nullptr);
-            stream_ = nullptr;
-            player_.reset(nullptr);
+            try
+            {
+                headerChunk_ = msg::message_cast<msg::CodecHeader>(std::move(response));
+                decoder_.reset(nullptr);
+                resetPlayer();
+                stream_ = nullptr;
+                last_stats_seq_ = 0;
 
-            if (headerChunk_->codec == "pcm")
-                decoder_ = make_unique<decoder::PcmDecoder>();
+                if (headerChunk_->codec == "pcm")
+                    decoder_ = make_unique<decoder::PcmDecoder>();
 #if defined(HAS_OGG) && (defined(HAS_TREMOR) || defined(HAS_VORBIS))
-            else if (headerChunk_->codec == "ogg")
-                decoder_ = make_unique<decoder::OggDecoder>();
+                else if (headerChunk_->codec == "ogg")
+                    decoder_ = make_unique<decoder::OggDecoder>();
 #endif
 #if defined(HAS_FLAC)
-            else if (headerChunk_->codec == "flac")
-                decoder_ = make_unique<decoder::FlacDecoder>();
+                else if (headerChunk_->codec == "flac")
+                    decoder_ = make_unique<decoder::FlacDecoder>();
 #endif
 #if defined(HAS_OPUS)
-            else if (headerChunk_->codec == "opus")
-                decoder_ = make_unique<decoder::OpusDecoder>();
+                else if (headerChunk_->codec == "opus")
+                    decoder_ = make_unique<decoder::OpusDecoder>();
 #endif
-            else if (headerChunk_->codec == "null")
-                decoder_ = make_unique<decoder::NullDecoder>();
-            else
-                throw SnapException("codec not supported: \"" + headerChunk_->codec + "\"");
+                else if (headerChunk_->codec == "null")
+                    decoder_ = make_unique<decoder::NullDecoder>();
+                else
+                    throw SnapException("codec not supported: \"" + headerChunk_->codec + "\"");
 
-            sampleFormat_ = decoder_->setHeader(headerChunk_.get());
-            LOG(INFO, LOG_TAG) << "Codec: " << headerChunk_->codec << ", sampleformat: " << sampleFormat_.toString() << "\n";
+                sampleFormat_ = decoder_->setHeader(headerChunk_.get());
+                LOG(INFO, LOG_TAG) << "Codec: " << headerChunk_->codec << ", sampleformat: " << sampleFormat_.toString() << "\n";
 
-            stream_ = make_shared<Stream>(sampleFormat_, settings_.player.sample_format);
-            stream_->setBufferLen(std::max(0, serverSettings_->getBufferMs() - serverSettings_->getLatency() - settings_.player.latency));
+                stream_ = make_shared<Stream>(sampleFormat_, settings_.player.sample_format);
+                stream_->setBufferLen(std::max(0, serverSettings_->getBufferMs() - serverSettings_->getLatency() - settings_.player.latency));
 
+                std::unique_ptr<Player> new_player;
 #ifdef HAS_ALSA
-            if (!player_)
-                player_ = createPlayer<AlsaPlayer>(settings_.player, player::ALSA);
+                if (!new_player)
+                    new_player = createPlayer<AlsaPlayer>(settings_.player, player::ALSA);
 #endif
 #ifdef HAS_PULSE
-            if (!player_)
-                player_ = createPlayer<PulsePlayer>(settings_.player, player::PULSE);
+                if (!new_player)
+                    new_player = createPlayer<PulsePlayer>(settings_.player, player::PULSE);
 #endif
 #ifdef HAS_OBOE
-            if (!player_)
-                player_ = createPlayer<OboePlayer>(settings_.player, player::OBOE);
+                if (!new_player)
+                    new_player = createPlayer<OboePlayer>(settings_.player, player::OBOE);
 #endif
 #ifdef HAS_OPENSL
-            if (!player_)
-                player_ = createPlayer<OpenslPlayer>(settings_.player, player::OPENSL);
+                if (!new_player)
+                    new_player = createPlayer<OpenslPlayer>(settings_.player, player::OPENSL);
 #endif
 #ifdef HAS_COREAUDIO
-            if (!player_)
-                player_ = createPlayer<CoreAudioPlayer>(settings_.player, player::COREAUDIO);
+                if (!new_player)
+                    new_player = createPlayer<CoreAudioPlayer>(settings_.player, player::COREAUDIO);
 #endif
 #ifdef HAS_WASAPI
-            if (!player_)
-                player_ = createPlayer<WASAPIPlayer>(settings_.player, player::WASAPI);
+                if (!new_player)
+                    new_player = createPlayer<WASAPIPlayer>(settings_.player, player::WASAPI);
 #endif
 #ifdef HAS_PIPEWIRE
-            if (!player_)
-                player_ = createPlayer<PipeWirePlayer>(settings_.player, player::PIPEWIRE);
+                if (!new_player)
+                    new_player = createPlayer<PipeWirePlayer>(settings_.player, player::PIPEWIRE);
 #endif
-            if (!player_ && (settings_.player.player_name == player::FILE))
-                player_ = createPlayer<FilePlayer>(settings_.player, player::FILE);
+                if (!new_player && (settings_.player.player_name == player::FILE))
+                    new_player = createPlayer<FilePlayer>(settings_.player, player::FILE);
 
-            if (!player_)
-                throw SnapException("No audio player support" + (settings_.player.player_name.empty() ? "" : " for: " + settings_.player.player_name));
+                if (!new_player)
+                    throw SnapException("No audio player support" + (settings_.player.player_name.empty() ? "" : " for: " + settings_.player.player_name));
 
-            player_->setVolumeCallback([this](const Player::Volume& volume)
-            {
-                // Cache the last volume and check if it really changed in the player's volume callback
-                static Player::Volume last_volume{-1, true};
-                if (volume != last_volume)
+                new_player->setChannelMode(channel_mode_.load(std::memory_order_relaxed));
+                new_player->setVolumeCallback([this](const Player::Volume& volume)
                 {
-                    last_volume = volume;
-                    auto info = std::make_shared<msg::ClientInfo>();
-                    info->setVolume(static_cast<uint16_t>(volume.volume * 100.));
-                    info->setMuted(volume.mute);
-                    clientConnection_->send(info, [this](const boost::system::error_code& ec)
+                    if (stopping_ || !clientConnection_)
+                        return;
+                    // Cache the last volume and check if it really changed in the player's volume callback
+                    if (volume != last_volume_)
                     {
-                        if (ec)
+                        last_volume_ = volume;
+                        auto info = std::make_shared<msg::ClientInfo>();
+                        info->setVolume(static_cast<uint16_t>(volume.volume * 100.));
+                        info->setMuted(volume.mute);
+                        clientConnection_->send(info, [this](const boost::system::error_code& ec)
                         {
-                            LOG(ERROR, LOG_TAG) << "Failed to send client info, error: " << ec.message() << "\n";
-                            reconnect();
-                            return;
-                        }
-                    });
+                            if (stopping_)
+                                return;
+                            if (ec)
+                            {
+                                LOG(ERROR, LOG_TAG) << "Failed to send client info, error: " << ec.message() << "\n";
+                                notifyState(State::kDisconnected, ec.message());
+                                reconnect();
+                                return;
+                            }
+                        });
+                    }
+                });
+                new_player->start();
+                new_player->setVolume({serverSettings_->getVolume() / 100., serverSettings_->isMuted()});
+                {
+                    std::lock_guard<std::mutex> lock(player_mutex_);
+                    player_ = std::move(new_player);
                 }
-            });
-            player_->start();
-            // Don't change the initial hardware mixer volume on the user's device.
-            // The player class will send the device's volume to the server instead
-            // if (settings_.player.mixer.mode != ClientSettings::Mixer::Mode::hardware)
-            // {
-            player_->setVolume({serverSettings_->getVolume() / 100., serverSettings_->isMuted()});
-            // }
+                notifyState(State::kPlaying, headerChunk_->codec + " " + sampleFormat_.toString());
+            }
+            catch (const std::exception& e)
+            {
+                LOG(ERROR, LOG_TAG) << "Exception handling codec header: " << e.what() << "\n";
+                notifyState(State::kError, e.what());
+                return;
+            }
         }
         else if (response->type == message_type::kError)
         {
             auto error = msg::message_cast<msg::Error>(std::move(response));
             LOG(ERROR, LOG_TAG) << "Received error: " << error->error << ", message: " << error->message << ", code: " << error->code << "\n";
+            notifyState(State::kError, error->message);
         }
         else
         {
@@ -329,13 +441,20 @@ void Controller::getNextMessage()
 
 void Controller::sendTimeSyncMessage(int quick_syncs)
 {
+    if (stopping_ || !clientConnection_)
+        return;
+
     auto timeReq = std::make_shared<msg::Time>();
     clientConnection_->sendRequest<msg::Time>(timeReq, 2s,
                                               [this, quick_syncs](const boost::system::error_code& ec, const std::unique_ptr<msg::Time>& response) mutable
     {
+        if (stopping_)
+            return;
+
         if (ec)
         {
             LOG(ERROR, LOG_TAG) << "Time sync request failed: " << ec.message() << "\n";
+            notifyState(State::kDisconnected, ec.message());
             reconnect();
             return;
         }
@@ -355,7 +474,7 @@ void Controller::sendTimeSyncMessage(int quick_syncs)
         timer_.expires_after(next);
         timer_.async_wait([this, quick_syncs](const boost::system::error_code& ec)
         {
-            if (!ec)
+            if (!ec && !stopping_)
             {
                 sendTimeSyncMessage(quick_syncs);
             }
@@ -365,6 +484,8 @@ void Controller::sendTimeSyncMessage(int quick_syncs)
 
 void Controller::browseMdns(const MdnsHandler& handler)
 {
+    if (stopping_)
+        return;
 #ifdef HAS_MDNS
     try
     {
@@ -388,6 +509,8 @@ void Controller::browseMdns(const MdnsHandler& handler)
     timer_.expires_after(500ms);
     timer_.async_wait([this, handler](const boost::system::error_code& ec)
     {
+        if (stopping_)
+            return;
         if (!ec)
         {
             browseMdns(handler);
@@ -404,8 +527,15 @@ void Controller::browseMdns(const MdnsHandler& handler)
 
 void Controller::start()
 {
-    auto connect = [&]()
+    stopping_ = false;
+    last_stats_seq_ = 0;
+    last_volume_ = {-1.0, true};
+    scheduleStatsPoll();
+
+    auto connect = [this]()
     {
+        if (stopping_)
+            return;
         if (settings_.server.uri.scheme == "ws")
             clientConnection_ = make_unique<ClientConnectionWs>(io_context_, settings_.server);
 #ifdef HAS_OPENSSL
@@ -422,9 +552,12 @@ void Controller::start()
     {
         browseMdns([this, connect = std::move(connect)](const boost::system::error_code& ec, const std::string& host, uint16_t port)
         {
+            if (stopping_)
+                return;
             if (ec)
             {
                 LOG(ERROR, LOG_TAG) << "Failed to browse MDNS, error: " << ec.message() << "\n";
+                notifyState(State::kError, ec.message());
             }
             else
             {
@@ -442,24 +575,38 @@ void Controller::start()
 }
 
 
-// void Controller::stop()
-// {
-//     LOG(DEBUG, LOG_TAG) << "Stopping\n";
-//     timer_.cancel();
-// }
+void Controller::stop()
+{
+    if (stopping_.exchange(true))
+        return;
+    LOG(DEBUG, LOG_TAG) << "Stopping\n";
+    timer_.cancel();
+    stats_timer_.cancel();
+    if (clientConnection_)
+        clientConnection_->disconnect();
+    resetPlayer();
+    stream_.reset();
+    decoder_.reset();
+    notifyState(State::kDisconnected, "");
+}
 
 void Controller::reconnect()
 {
+    if (stopping_)
+        return;
+
     LOG(INFO, LOG_TAG) << "Reconnecting\n";
     timer_.cancel();
-    clientConnection_->disconnect();
-    player_.reset();
+    if (clientConnection_)
+        clientConnection_->disconnect();
+    resetPlayer();
     stream_.reset();
     decoder_.reset();
+    last_stats_seq_ = 0;
     timer_.expires_after(1s);
     timer_.async_wait([this](const boost::system::error_code& ec)
     {
-        if (!ec)
+        if (!ec && !stopping_)
         {
             worker();
         }
@@ -468,8 +615,15 @@ void Controller::reconnect()
 
 void Controller::worker()
 {
+    if (stopping_ || !clientConnection_)
+        return;
+
+    notifyState(State::kConnecting, "");
     clientConnection_->connect([this](const boost::system::error_code& ec)
     {
+        if (stopping_)
+            return;
+
         if (!ec)
         {
             // LOG(INFO, LOG_TAG) << "Connected!\n";
@@ -487,9 +641,13 @@ void Controller::worker()
             auto hello = std::make_shared<msg::Hello>(macAddress, settings_.host_id, settings_.instance, auth);
             clientConnection_->sendRequest(hello, 2s, [this](const boost::system::error_code& ec, std::unique_ptr<msg::BaseMessage> response) mutable
             {
+                if (stopping_)
+                    return;
+
                 if (ec)
                 {
                     LOG(ERROR, LOG_TAG) << "Failed to send hello request, error: " << ec.message() << "\n";
+                    notifyState(State::kDisconnected, ec.message());
                     reconnect();
                     return;
                 }
@@ -500,12 +658,14 @@ void Controller::worker()
                         auto error_msg = msg::message_cast<msg::Error>(std::move(response));
                         LOG(ERROR, LOG_TAG) << "Received error repsonse to hello request: " << error_msg->error << ", code: " << error_msg->code
                                             << ", message: " << error_msg->message << "\n";
+                        notifyState(State::kError, error_msg->message);
                         // reconnect();
                         return;
                     }
                     else if (response->type != message_type::kServerSettings)
                     {
                         LOG(ERROR, LOG_TAG) << "Received unexpected message type as repsonse to hello request: " << response->type << "\n";
+                        notifyState(State::kDisconnected, "Unexpected hello response");
                         reconnect();
                         return;
                     }
@@ -513,6 +673,8 @@ void Controller::worker()
                     serverSettings_ = msg::message_cast<msg::ServerSettings>(std::move(response));
                     LOG(INFO, LOG_TAG) << "ServerSettings - buffer: " << serverSettings_->getBufferMs() << ", latency: " << serverSettings_->getLatency()
                                        << ", volume: " << serverSettings_->getVolume() << ", muted: " << serverSettings_->isMuted() << "\n";
+
+                    notifyState(State::kConnected, "");
 
                     // Do initial time sync with the server
                     sendTimeSyncMessage(50);
@@ -522,6 +684,7 @@ void Controller::worker()
         else
         {
             LOG(ERROR, LOG_TAG) << "Error: " << ec.message() << "\n";
+            notifyState(State::kDisconnected, ec.message());
             reconnect();
         }
     });

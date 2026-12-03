@@ -85,6 +85,14 @@ public:
         }
     }
 
+    /// Clear all cached images
+    void clearAll()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        key_to_url_.clear();
+        url_to_data_.clear();
+    }
+
     /// @return base64 encoded image for url (the one returned by "setImage")
     std::optional<std::string> getImage(const std::string& url)
     {

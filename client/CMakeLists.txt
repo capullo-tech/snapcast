@@ -1,7 +1,6 @@
 set(CLIENT_SOURCES
     client_connection.cpp
     controller.cpp
-    snapclient.cpp
     stream.cpp
     time_provider.cpp
     decoder/pcm_decoder.cpp
@@ -83,18 +82,20 @@ if(OPENSSL_FOUND)
 endif()
 
 if(ANDROID)
-  list(APPEND CLIENT_LIBRARIES oboe::oboe)
-  list(APPEND CLIENT_LIBRARIES boost::boost)
-  list(APPEND CLIENT_LIBRARIES flac::flac)
-  list(APPEND CLIENT_LIBRARIES opus::opus)
-  list(APPEND CLIENT_LIBRARIES tremor::tremor)
-  list(APPEND CLIENT_LIBRARIES ogg::ogg)
-  list(APPEND CLIENT_SOURCES player/oboe_player.cpp)
-  list(APPEND CLIENT_SOURCES player/opensl_player.cpp)
-  list(APPEND CLIENT_SOURCES decoder/flac_decoder.cpp)
-  list(APPEND CLIENT_SOURCES decoder/ogg_decoder.cpp)
-  list(APPEND CLIENT_SOURCES decoder/opus_decoder.cpp)
-  list(APPEND CLIENT_LIBRARIES OpenSLES)
+  list(APPEND CLIENT_LIBRARIES oboe::oboe boost::boost OpenSLES)
+  list(APPEND CLIENT_SOURCES player/oboe_player.cpp player/opensl_player.cpp)
+  if(BUILD_WITH_FLAC)
+    list(APPEND CLIENT_LIBRARIES flac::flac)
+    list(APPEND CLIENT_SOURCES decoder/flac_decoder.cpp)
+  endif()
+  if(BUILD_WITH_VORBIS)
+    list(APPEND CLIENT_LIBRARIES vorbis::vorbis ogg::ogg)
+    list(APPEND CLIENT_SOURCES decoder/ogg_decoder.cpp)
+  endif()
+  if(BUILD_WITH_OPUS)
+    list(APPEND CLIENT_LIBRARIES opus::opus)
+    list(APPEND CLIENT_SOURCES decoder/opus_decoder.cpp)
+  endif()
 
 else()
   # Tremor (fixed-point) or libvorbis (floating-point)
@@ -136,12 +137,37 @@ else()
   endif(SOXR_FOUND)
 endif()
 
-if(ANDROID)
-  add_executable(libsnapclient.so ${CLIENT_SOURCES})
+if(BUILD_ANDROID_JNI)
+  add_library(snapclient_core STATIC ${CLIENT_SOURCES})
+  get_directory_property(_snapclient_defs COMPILE_DEFINITIONS)
+  target_compile_definitions(snapclient_core PUBLIC ${_snapclient_defs})
+  target_include_directories(snapclient_core PUBLIC ${PROJECT_SOURCE_DIR}
+                                                    ${PROJECT_SOURCE_DIR}/client)
+  if(NOT ANDROID)
+    if(Boost_INCLUDE_DIR)
+      target_include_directories(snapclient_core SYSTEM PUBLIC ${Boost_INCLUDE_DIR})
+    endif()
+    set(_client_link_dirs
+        ${VORBIS_LIBRARY_DIRS}
+        ${OGG_LIBRARY_DIRS}
+        ${FLAC_LIBRARY_DIRS}
+        ${OPUS_LIBRARY_DIRS}
+        ${PIPEWIRE_LIBRARY_DIRS}
+        ${SOXR_LIBRARY_DIRS})
+    if(_client_link_dirs)
+      list(REMOVE_DUPLICATES _client_link_dirs)
+      target_link_directories(snapclient_core PUBLIC ${_client_link_dirs})
+    endif()
+    target_link_libraries(snapclient_core PUBLIC ${CLIENT_LIBRARIES})
+  else()
+    target_link_libraries(snapclient_core PUBLIC ${CLIENT_LIBRARIES} log OpenSLES)
+  endif()
+elseif(ANDROID)
+  add_executable(libsnapclient.so snapclient.cpp ${CLIENT_SOURCES})
   target_link_libraries(libsnapclient.so ${CLIENT_LIBRARIES} log OpenSLES)
   target_link_options(libsnapclient.so PRIVATE "-Wl,-z,max-page-size=16384")
 else()
-  add_executable(snapclient ${CLIENT_SOURCES})
+  add_executable(snapclient snapclient.cpp ${CLIENT_SOURCES})
   target_link_libraries(snapclient ${CLIENT_LIBRARIES})
 
   install(

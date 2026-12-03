@@ -33,7 +33,7 @@
 #include <thread>
 
 
-#if !defined(WINDOWS)
+#if !defined(WINDOWS) && defined(HAS_SUBPROCESS_STREAMS)
 #define SUPPORTS_VOLUME_SCRIPT
 #endif
 
@@ -75,6 +75,12 @@ public:
     void setVolumeCallback(const volume_callback& callback)
     {
         onVolumeChanged_ = callback;
+    }
+
+    /// Set runtime channel mode (0 = stereo, 1 = left, 2 = right)
+    virtual void setChannelMode(int mode)
+    {
+        std::ignore = mode;
     }
 
 protected:

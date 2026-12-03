@@ -24,6 +24,7 @@
 
 // 3rd party headers
 #include <boost/asio/any_io_executor.hpp>
+#ifdef HAS_SUBPROCESS_STREAMS
 #if BOOST_VERSION >= 108800
 #include <boost/process/v1/child.hpp>
 #include <boost/process/v1/io.hpp>
@@ -32,14 +33,19 @@
 #else
 #include <boost/process.hpp>
 #endif
+#endif
 
 // standard headers
+#ifdef HAS_SUBPROCESS_STREAMS
 #include <filesystem>
+#endif
 #include <map>
 #include <string>
 
 
+#ifdef HAS_SUBPROCESS_STREAMS
 namespace bp = boost::process;
+#endif
 
 using json = nlohmann::json;
 
@@ -98,6 +104,7 @@ private:
 };
 
 
+#ifdef HAS_SUBPROCESS_STREAMS
 /// Script based stream control
 /// Executes a script (e.g. Python) and communicates via stdout/stdin with the script
 class ScriptStreamControl : public StreamControl
@@ -128,5 +135,6 @@ private:
     std::string params_;
     bp::opstream in_;
 };
+#endif
 
 } // namespace streamreader

@@ -38,12 +38,41 @@ using namespace std;
 
 Config::~Config()
 {
-    save();
+    if (!filename_.empty())
+        save();
+}
+
+
+void Config::reset()
+{
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    groups.clear();
+    filename_.clear();
+}
+
+
+void Config::clearMutedFlags()
+{
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    for (auto& group : groups)
+    {
+        if (!group)
+            continue;
+        group->muted = false;
+        for (auto& client : group->clients)
+        {
+            if (client)
+                client->config.volume.muted = false;
+        }
+    }
 }
 
 
 void Config::init(const std::string& root_directory, const std::string& user, const std::string& group)
 {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    groups.clear();
+
     string dir;
     auto home = getenv("HOME");
     if (!root_directory.empty())
@@ -121,7 +150,13 @@ void Config::save()
 {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (filename_.empty())
+    {
+#ifdef SNAPCAST_IN_PROCESS
+        return;
+#else
         init();
+#endif
+    }
     std::ofstream ofs(filename_.c_str(), std::ofstream::out | std::ofstream::trunc);
     json clients = {{"ConfigVersion", 2}, {"Groups", getGroups()}};
     // ofs << std::setw(4) << clients;

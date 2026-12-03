@@ -50,6 +50,9 @@ public:
     /// Construct and add a stream from @p streamUri, added from @p source
     /// @return the created stream
     PcmStreamPtr addStream(StreamUri& streamUri, PcmStream::Source source);
+    /// Add a pre-constructed custom stream
+    /// @return the added stream
+    PcmStreamPtr addStream(PcmStreamPtr stream);
     /// Remove a stream by @p name
     void removeStream(const std::string& name);
 

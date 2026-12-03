@@ -196,6 +196,9 @@ public:
     /// Add a pcm listener
     void addListener(PcmStream::Listener* pcmListener);
 
+    /// Attach a custom StreamControl implementation (must be called before start())
+    void setStreamControl(std::unique_ptr<StreamControl> ctrl);
+
 protected:
     /// Stream is active (started?
     std::atomic<bool> active_;

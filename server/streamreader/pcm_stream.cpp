@@ -72,10 +72,14 @@ PcmStream::PcmStream(PcmStream::Listener* pcmListener, boost::asio::io_context& 
 
     if (uri_.query.find(kControlScript) != uri_.query.end())
     {
+#ifdef HAS_SUBPROCESS_STREAMS
         std::string params;
         if (uri_.query.find(kControlScriptParams) != uri_.query.end())
             params = uri_.query[kControlScriptParams];
         stream_ctrl_ = std::make_unique<ScriptStreamControl>(strand_, server_settings_.stream.plugin_dir, uri_.query[kControlScript], std::move(params));
+#else
+        throw SnapException("External control scripts are not supported when BUILD_WITH_SUBPROCESS_STREAMS=OFF");
+#endif
     }
 
     if (uri_.query.find(kUriChunkMs) != uri_.query.end())
@@ -248,6 +252,7 @@ void PcmStream::start()
 void PcmStream::stop()
 {
     active_ = false;
+    property_timer_.cancel();
     setState(ReaderState::kIdle);
 }
 
@@ -371,6 +376,12 @@ json PcmStream::toJson() const
 void PcmStream::addListener(PcmStream::Listener* pcmListener)
 {
     pcmListeners_.push_back(pcmListener);
+}
+
+
+void PcmStream::setStreamControl(std::unique_ptr<StreamControl> ctrl)
+{
+    stream_ctrl_ = std::move(ctrl);
 }
 
 

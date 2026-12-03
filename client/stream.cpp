@@ -439,8 +439,21 @@ bool Stream::getPlayerChunk(void* outputBuffer, const cs::usec& outputBufferDacT
             lastUpdate_ = now;
             median_ = buffer_.median();
             shortMedian_ = shortBuffer_.median();
-            LOG(DEBUG, "Stats") << "Chunk: " << age.count() / 100 << "\t" << miniBuffer_.median() / 100 << "\t" << shortMedian_ / 100 << "\t" << median_ / 100
-                                << "\t" << buffer_.size() << "\t" << cs::duration<cs::msec>(outputBufferDacTime) << "\t" << frame_delta_ << "\n";
+            auto miniMedian = miniBuffer_.median();
+            SyncStats stats;
+            stats.chunk_age_us = age.count();
+            stats.mini_median_us = miniMedian;
+            stats.short_median_us = shortMedian_;
+            stats.median_us = median_;
+            stats.time_diff_us = TimeProvider::getInstance().getDiffToServer<chronos::usec>().count();
+            stats.dac_latency_us = outputBufferDacTime.count();
+            stats.buffer_size = static_cast<uint32_t>(buffer_.size());
+            stats.frame_delta = frame_delta_;
+            stats.hard_sync = hard_sync_;
+            publishStats(stats);
+
+            LOG(DEBUG, "Stats") << "Chunk: " << age.count() / 100 << "\t" << miniMedian / 100 << "\t" << shortMedian_ / 100 << "\t" << median_ / 100 << "\t"
+                                << buffer_.size() << "\t" << cs::duration<cs::msec>(outputBufferDacTime) << "\t" << frame_delta_ << "\n";
             frame_delta_ = 0;
 
 #ifdef LOG_LATENCIES
@@ -473,4 +486,58 @@ bool Stream::getPlayerChunkOrSilence(void* outputBuffer, const chronos::usec& ou
         getSilentPlayerChunk(outputBuffer, frames);
     }
     return result;
+}
+
+
+void Stream::publishStats(const SyncStats& stats)
+{
+    uint64_t seq = stats_seq_.load(std::memory_order_relaxed);
+    stats_seq_.store(seq + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+
+    stats_atomic_.chunk_age_us.store(stats.chunk_age_us, std::memory_order_relaxed);
+    stats_atomic_.mini_median_us.store(stats.mini_median_us, std::memory_order_relaxed);
+    stats_atomic_.short_median_us.store(stats.short_median_us, std::memory_order_relaxed);
+    stats_atomic_.median_us.store(stats.median_us, std::memory_order_relaxed);
+    stats_atomic_.time_diff_us.store(stats.time_diff_us, std::memory_order_relaxed);
+    stats_atomic_.dac_latency_us.store(stats.dac_latency_us, std::memory_order_relaxed);
+    stats_atomic_.buffer_size.store(stats.buffer_size, std::memory_order_relaxed);
+    stats_atomic_.frame_delta.store(stats.frame_delta, std::memory_order_relaxed);
+    stats_atomic_.hard_sync.store(stats.hard_sync, std::memory_order_relaxed);
+
+    stats_seq_.store(seq + 2, std::memory_order_release);
+}
+
+
+bool Stream::readStats(SyncStats& out, uint64_t& last_seq) const
+{
+    for (int attempts = 0; attempts < 8; ++attempts)
+    {
+        uint64_t s1 = stats_seq_.load(std::memory_order_acquire);
+        if ((s1 & 1u) != 0u)
+            continue;
+        if (s1 == 0u || s1 == last_seq)
+            return false;
+
+        SyncStats tmp;
+        tmp.chunk_age_us = stats_atomic_.chunk_age_us.load(std::memory_order_relaxed);
+        tmp.mini_median_us = stats_atomic_.mini_median_us.load(std::memory_order_relaxed);
+        tmp.short_median_us = stats_atomic_.short_median_us.load(std::memory_order_relaxed);
+        tmp.median_us = stats_atomic_.median_us.load(std::memory_order_relaxed);
+        tmp.time_diff_us = stats_atomic_.time_diff_us.load(std::memory_order_relaxed);
+        tmp.dac_latency_us = stats_atomic_.dac_latency_us.load(std::memory_order_relaxed);
+        tmp.buffer_size = stats_atomic_.buffer_size.load(std::memory_order_relaxed);
+        tmp.frame_delta = stats_atomic_.frame_delta.load(std::memory_order_relaxed);
+        tmp.hard_sync = stats_atomic_.hard_sync.load(std::memory_order_relaxed);
+
+        std::atomic_thread_fence(std::memory_order_acquire);
+        uint64_t s2 = stats_seq_.load(std::memory_order_relaxed);
+        if (s1 == s2)
+        {
+            out = tmp;
+            last_seq = s2;
+            return true;
+        }
+    }
+    return false;
 }

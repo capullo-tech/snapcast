@@ -29,6 +29,7 @@
 // standard headers
 #include <atomic>
 #include <chrono>
+#include <mutex>
 
 
 /// Provides local and server time
@@ -51,6 +52,8 @@ public:
     void setDiffToServer(double ms);
     /// Set diff from round-trip-times client-to-server and server-to-client
     void setDiff(const tv& c2s, const tv& s2c);
+    /// Reset time sync state (for in-process client restart)
+    void reset();
 
     /// @return time diff to server
     template <typename T>
@@ -96,4 +99,6 @@ private:
 
     DoubleBuffer<chronos::usec::rep> diffBuffer_;
     std::atomic<chronos::usec::rep> diffToServer_;
+    std::chrono::system_clock::time_point lastTimeSync_;
+    std::mutex mutex_;
 };
