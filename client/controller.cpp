@@ -196,6 +196,13 @@ void Controller::setStatsCallback(StatsCallback callback)
 }
 
 
+void Controller::setTimeSyncCallback(TimeSyncCallback callback)
+{
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    time_sync_callback_ = std::move(callback);
+}
+
+
 void Controller::setPcmTapCallback(PcmTapCallback callback)
 {
     const bool enable = static_cast<bool>(callback);
@@ -538,8 +545,17 @@ void Controller::sendTimeSyncMessage(int quick_syncs)
         if (quick_syncs > 0)
         {
             if (--quick_syncs == 0)
-                LOG(INFO, LOG_TAG) << "diff to server [ms]: "
-                                   << static_cast<float>(TimeProvider::getInstance().getDiffToServer<chronos::usec>().count()) / 1000.f << "\n";
+            {
+                const double diff_ms = static_cast<double>(TimeProvider::getInstance().getDiffToServer<chronos::usec>().count()) / 1000.0;
+                LOG(INFO, LOG_TAG) << "diff to server [ms]: " << static_cast<float>(diff_ms) << "\n";
+                TimeSyncCallback cb;
+                {
+                    std::lock_guard<std::mutex> lock(callback_mutex_);
+                    cb = time_sync_callback_;
+                }
+                if (cb)
+                    cb(diff_ms);
+            }
             next = 100us;
         }
         timer_.expires_after(next);

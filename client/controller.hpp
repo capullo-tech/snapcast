@@ -64,6 +64,8 @@ public:
     using StatsCallback = std::function<void(const Stream::SyncStats& stats)>;
     /// Callback invoked on a non-real-time thread with pre-volume tapped playback PCM
     using PcmTapCallback = std::function<void(const uint8_t* data, size_t bytes, const SampleFormat& format)>;
+    /// Callback invoked when the initial quick time sync round completes ("diff to server")
+    using TimeSyncCallback = std::function<void(double diffToServerMs)>;
 
     /// c'tor
     Controller(boost::asio::io_context& io_context, const ClientSettings& settings);
@@ -79,6 +81,8 @@ public:
     void setStatsCallback(StatsCallback callback);
     /// Register or clear (pass nullptr) a non-blocking pre-volume PCM tap callback
     void setPcmTapCallback(PcmTapCallback callback);
+    /// Register callback invoked when initial quick time synchronization completes
+    void setTimeSyncCallback(TimeSyncCallback callback);
     /// @return list of supported audio backends
     static std::vector<std::string> getSupportedPlayerNames();
 
@@ -122,6 +126,7 @@ private:
     StateCallback state_callback_;
     StatsCallback stats_callback_;
     PcmTapCallback pcm_tap_callback_;
+    TimeSyncCallback time_sync_callback_;
     std::vector<uint8_t> pcm_tap_buf_;
     uint64_t last_stats_seq_{0};
     player::Player::Volume last_volume_{-1.0, true};
