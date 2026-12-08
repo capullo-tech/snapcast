@@ -83,6 +83,13 @@ public:
         std::ignore = mode;
     }
 
+    /// Output latency of the current route after the platform mixer, in ms (-1 = unknown).
+    /// For backends that cannot read a presentation timestamp; others ignore it.
+    virtual void setOutputLatencyHint(int ms)
+    {
+        std::ignore = ms;
+    }
+
 protected:
     /// will be run in a thread if needsThread is true
     virtual void worker();

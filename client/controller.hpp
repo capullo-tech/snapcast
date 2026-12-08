@@ -75,6 +75,9 @@ public:
     void stop();
     /// Switch channel mode at runtime (0 = stereo, 1 = left, 2 = right)
     void setChannelMode(int mode);
+    /// Output latency of the current route after the platform mixer, in ms (-1 = unknown),
+    /// for players that cannot read a presentation timestamp (oboe on OpenSL ES)
+    void setOutputLatencyHint(int ms);
     /// Register state transition callback
     void setStateCallback(StateCallback callback);
     /// Register 1 Hz sync stats callback
@@ -120,6 +123,7 @@ private:
 
     std::atomic<bool> stopping_{false};
     std::atomic<int> channel_mode_{0};
+    std::atomic<int> output_latency_hint_ms_{-1};
     std::atomic<bool> pcm_tap_armed_{false};
     std::mutex player_mutex_;
     std::mutex callback_mutex_;

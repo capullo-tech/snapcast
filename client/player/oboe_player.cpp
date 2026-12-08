@@ -190,9 +190,19 @@ double OboePlayer::getCurrentOutputLatencyMillis() const
         // Calculate the latency
         outputLatencyMillis = static_cast<double>(nextFramePresentationTime - nextFrameWriteTime) / kNanosPerMillisecond;
     }
-    else
+    else if (out_stream_->getAudioApi() == oboe::AudioApi::OpenSLES)
     {
-        // LOG(ERROR, LOG_TAG) << "Error calculating latency: " << oboe::convertToText(result.error()) << "\n";
+        // OpenSL ES has no presentation timestamp. A frame written now plays after the frames
+        // still queued ahead of it (written - read; oboe reads the OpenSL play position, the
+        // mixer's side of the track) plus the route's latency after the mixer, which only Java
+        // can read (AudioManager.getOutputLatency); a Bluetooth route carries its codec and link
+        // delay there. Without that hint the fixed default stays: seen 338 ms short on an
+        // Android 6 phone on A2DP (route latency 223 ms).
+        const int hint = output_latency_hint_ms_.load(std::memory_order_relaxed);
+        const int64_t read = out_stream_->getFramesRead();
+        const int64_t written = out_stream_->getFramesWritten();
+        if (hint >= 0 && read > 0 && written >= read)
+            outputLatencyMillis = static_cast<double>(written - read) * 1000. / out_stream_->getSampleRate() + hint;
     }
     return outputLatencyMillis;
 }
@@ -204,6 +214,14 @@ void OboePlayer::setChannelMode(int mode)
     int prev = channel_mode_.exchange(clamped, std::memory_order_relaxed);
     const char* name = (clamped == 1) ? "left" : (clamped == 2 ? "right" : "stereo");
     LOG(INFO, LOG_TAG) << "Channel: " << prev << " -> " << clamped << " (" << name << ")\n";
+}
+
+
+void OboePlayer::setOutputLatencyHint(int ms)
+{
+    int prev = output_latency_hint_ms_.exchange(ms, std::memory_order_relaxed);
+    if (prev != ms)
+        LOG(INFO, LOG_TAG) << "Output latency hint: " << prev << " -> " << ms << " ms\n";
 }
 
 
