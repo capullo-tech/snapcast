@@ -51,6 +51,7 @@ public:
     void start() override;
     void stop() override;
     void setChannelMode(int mode) override;
+    void setOutputLatencyHint(int ms) override;
 
 protected:
     /// AudioStreamDataCallback::onAudioReady override
@@ -78,6 +79,8 @@ protected:
 
     // CAPULLO: runtime channel mode (0 = stereo, 1 = left, 2 = right)
     std::atomic<int> channel_mode_{0};
+    // CAPULLO: route output latency after the mixer, from Java (-1 = unknown); OpenSL ES only
+    std::atomic<int> output_latency_hint_ms_{-1};
 #ifndef SNAPCAST_IN_PROCESS
     std::atomic<bool> ctrl_running_{false};
     std::thread ctrl_thread_;

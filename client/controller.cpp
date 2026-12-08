@@ -291,6 +291,16 @@ void Controller::setChannelMode(int mode)
 }
 
 
+void Controller::setOutputLatencyHint(int ms)
+{
+    int hint = ms < 0 ? -1 : ms;
+    output_latency_hint_ms_.store(hint, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(player_mutex_);
+    if (player_)
+        player_->setOutputLatencyHint(hint);
+}
+
+
 void Controller::resetPlayer()
 {
     std::unique_ptr<player::Player> old_player;
@@ -462,6 +472,7 @@ void Controller::getNextMessage()
                     throw SnapException("No audio player support" + (settings_.player.player_name.empty() ? "" : " for: " + settings_.player.player_name));
 
                 new_player->setChannelMode(channel_mode_.load(std::memory_order_relaxed));
+                new_player->setOutputLatencyHint(output_latency_hint_ms_.load(std::memory_order_relaxed));
                 new_player->setVolumeCallback([this](const Player::Volume& volume)
                 {
                     if (stopping_ || !clientConnection_)
