@@ -25,12 +25,11 @@
 namespace msg
 {
 
-/// Client information sent from client to server
-/// Might also be used for other things in future, like
-/// - sync stats
-/// - latency estimations
-/// - Battery status
-/// - ...
+/// Client information sent from client to server: its local volume, or its state.
+/// The state is a JSON object the server keeps per client and hands to the controllers
+/// without reading it (e.g. the device's output volume and route). A client sends it
+/// only to a server that announced it in its ServerSettings (@see ServerSettings::acceptsClientState):
+/// an older server takes every ClientInfo for a volume and would reset the client's.
 class ClientInfo : public JsonMessage
 {
 public:
@@ -39,6 +38,12 @@ public:
     {
         setVolume(100);
         setMuted(false);
+    }
+
+    /// c'tor of a message that carries only the @p state, no volume
+    explicit ClientInfo(const json& state) : JsonMessage(message_type::kClientInfo)
+    {
+        msg["state"] = state;
     }
 
     /// d'tor
@@ -66,6 +71,24 @@ public:
     void setMuted(bool muted)
     {
         msg["muted"] = muted;
+    }
+
+    /// @return if the message carries a volume
+    bool hasVolume() const
+    {
+        return msg.contains("volume");
+    }
+
+    /// @return if the message carries a state
+    bool hasState() const
+    {
+        return msg.contains("state") && msg["state"].is_object();
+    }
+
+    /// @return the state, an empty object if the message carries none
+    json getState() const
+    {
+        return hasState() ? msg["state"] : json::object();
     }
 };
 

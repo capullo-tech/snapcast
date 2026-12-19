@@ -117,6 +117,11 @@ The Server JSON object contains a list of Groups and Streams. Every Group holds 
 {"config":{"instance":1,"latency":0,"name":"","volume":{"muted":false,"percent":74}},"connected":true,"host":{"arch":"x86_64","ip":"127.0.0.1","mac":"00:21:6a:7d:74:fc","name":"T400","os":"Linux Mint 17.3 Rosa"},"id":"00:21:6a:7d:74:fc","lastSeen":{"sec":1488026416,"usec":135973},"snapclient":{"name":"Snapclient","protocolVersion":2,"version":"0.10.0"}}
 ```
 
+Two more keys appear only when they are set:
+
+* `config.channel`: the playback channel a controller set with [Client.SetChannel](#clientsetchannel): `"stereo"`, `"left"` or `"right"`.
+* `state`: a JSON object the client reported about itself in this connection, for example `{"outputVolume":0,"output":{"type":"speaker"}}`. The server keeps it and does not read it. It is empty again when the client disconnects.
+
 #### Volume
 
 ```json
@@ -148,6 +153,7 @@ The Server JSON object contains a list of Groups and Streams. Every Group holds 
   * [Client.SetVolume](#clientsetvolume)
   * [Client.SetLatency](#clientsetlatency)
   * [Client.SetName](#clientsetname)
+  * [Client.SetChannel](#clientsetchannel)
 * Group
   * [Group.GetStatus](#groupgetstatus)
   * [Group.SetMute](#groupsetmute)
@@ -172,6 +178,8 @@ The Server JSON object contains a list of Groups and Streams. Every Group holds 
   * [Client.OnVolumeChanged](#clientonvolumechanged)
   * [Client.OnLatencyChanged](#clientonlatencychanged)
   * [Client.OnNameChanged](#clientonnamechanged)
+  * [Client.OnChannelChanged](#clientonchannelchanged)
+  * [Client.OnStateChanged](#clientonstatechanged)
 * Group
   * [Group.OnMute](#grouponmute)
   * [Group.OnStreamChanged](#grouponstreamchanged)
@@ -268,6 +276,28 @@ Some requests might return more specific json error messages.
 
 ```json
 {"jsonrpc":"2.0","method":"Client.OnNameChanged","params":{"id":"00:21:6a:7d:74:fc#2","name":"Laptop"}}
+```
+
+### Client.SetChannel
+
+Sets the channel the client plays: `"stereo"`, `"left"` (the left channel on both sides) or `"right"`. The server keeps it with the client's volume and latency and sends it to the client. An empty string sets none: the server then sends no channel and the client keeps the one it has.
+
+#### Request
+
+```json
+{"id":6,"jsonrpc":"2.0","method":"Client.SetChannel","params":{"id":"00:21:6a:7d:74:fc#2","channel":"left"}}
+```
+
+#### Response
+
+```json
+{"id":6,"jsonrpc":"2.0","result":{"channel":"left"}}
+```
+
+#### Notification
+
+```json
+{"jsonrpc":"2.0","method":"Client.OnChannelChanged","params":{"id":"00:21:6a:7d:74:fc#2","channel":"left"}}
 ```
 
 ### Group.GetStatus
@@ -556,6 +586,20 @@ The optional`controlscript` of the `streamUri` must be located in `[stream] plug
 
 ```json
 {"jsonrpc":"2.0","method":"Client.OnNameChanged","params":{"id":"00:21:6a:7d:74:fc#2","name":"Laptop"}}
+```
+
+### Client.OnChannelChanged
+
+```json
+{"jsonrpc":"2.0","method":"Client.OnChannelChanged","params":{"id":"00:21:6a:7d:74:fc#2","channel":"left"}}
+```
+
+### Client.OnStateChanged
+
+Sent when a client reports a state that differs from its last one.
+
+```json
+{"jsonrpc":"2.0","method":"Client.OnStateChanged","params":{"id":"00:21:6a:7d:74:fc","state":{"outputVolume":0,"output":{"type":"speaker"}}}}
 ```
 
 ### Group.OnMute
