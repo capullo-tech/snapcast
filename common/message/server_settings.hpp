@@ -21,6 +21,10 @@
 // local headers
 #include "json_message.hpp"
 
+// standard headers
+#include <optional>
+#include <string>
+
 
 namespace msg
 {
@@ -65,6 +69,21 @@ public:
         return get("muted", false);
     }
 
+    /// @return the channel the server set for this client ("stereo", "left" or "right"),
+    /// nothing if it set none: the client then keeps the channel it has
+    std::optional<std::string> getChannel() const
+    {
+        if (!msg.contains("channel") || !msg["channel"].is_string())
+            return std::nullopt;
+        return msg["channel"].get<std::string>();
+    }
+
+    /// @return if the server keeps a state the client reports (@see ClientInfo::getState)
+    bool acceptsClientState() const
+    {
+        return get("clientState", false);
+    }
+
 
     /// Set the end to end delay to @p buffer_ms [ms]
     void setBufferMs(int32_t buffer_ms)
@@ -88,6 +107,18 @@ public:
     void setMuted(bool muted)
     {
         msg["muted"] = muted;
+    }
+
+    /// Set the client's @p channel ("stereo", "left" or "right")
+    void setChannel(const std::string& channel)
+    {
+        msg["channel"] = channel;
+    }
+
+    /// Announce that this server keeps a state the client reports
+    void setAcceptsClientState()
+    {
+        msg["clientState"] = true;
     }
 };
 

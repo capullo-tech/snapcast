@@ -44,6 +44,9 @@ using json = nlohmann::json;
 
 static constexpr auto LOG_TAG = "Server";
 
+/// Largest state a client may report (serialized), @see msg::ClientInfo
+static constexpr size_t kMaxClientStateSize = 2048;
+
 
 
 Server::Server(boost::asio::io_context& io_context, ServerSettings serverSettings)
@@ -125,6 +128,7 @@ void Server::onDisconnect(StreamSession* streamSession)
         // in case of a duplicate client id
         if (streamServer_->getStreamSession(clientInfo->id) == nullptr)
         {
+            clientInfo->state = json::object();
             // clang-format off
             // Notification:
             // {"jsonrpc":"2.0","method":"Client.OnDisconnect","params":{"client":{"config":{"instance":1,"latency":0,"name":"","volume":{"muted":false,"percent":81}},"connected":false,"host":{"arch":"x86_64","ip":"192.168.0.54","mac":"00:21:6a:7d:74:fc","name":"T400","os":"Linux Mint 17.3 Rosa"},"id":"00:21:6a:7d:74:fc","lastSeen":{"sec":1488025523,"usec":814067},"snapclient":{"name":"Snapclient","protocolVersion":2,"version":"0.10.0"}},"id":"00:21:6a:7d:74:fc"}}
@@ -304,11 +308,35 @@ void Server::onMessageReceived(const std::shared_ptr<StreamSession>& streamSessi
         msg::ClientInfo infoMsg;
         infoMsg.deserialize(baseMessage, buffer);
 
-        clientInfo->config.volume.percent = infoMsg.getVolume();
-        clientInfo->config.volume.muted = infoMsg.isMuted();
-        jsonrpcpp::notification_ptr notification = make_shared<jsonrpcpp::Notification>(
-            "Client.OnVolumeChanged", jsonrpcpp::Parameter("id", streamSession->clientId, "volume", clientInfo->config.volume.toJson()));
-        controlServer_->send(notification->to_json().dump());
+        // A message with a state and no volume leaves the volume alone: the client says what
+        // it is doing (e.g. its device's output volume), it does not set its stream volume.
+        if (infoMsg.hasVolume())
+        {
+            clientInfo->config.volume.percent = infoMsg.getVolume();
+            clientInfo->config.volume.muted = infoMsg.isMuted();
+            jsonrpcpp::notification_ptr notification = make_shared<jsonrpcpp::Notification>(
+                "Client.OnVolumeChanged", jsonrpcpp::Parameter("id", streamSession->clientId, "volume", clientInfo->config.volume.toJson()));
+            controlServer_->send(notification->to_json().dump());
+        }
+        if (infoMsg.hasState())
+        {
+            json state = infoMsg.getState();
+            if (state.dump().size() > kMaxClientStateSize)
+            {
+                LOG(WARNING, LOG_TAG) << "Client state of " << streamSession->clientId << " is larger than " << kMaxClientStateSize << " bytes, ignored\n";
+                return;
+            }
+            if (state != clientInfo->state)
+            {
+                clientInfo->state = std::move(state);
+                // clang-format off
+                // Notification: {"jsonrpc":"2.0","method":"Client.OnStateChanged","params":{"id":"00:21:6a:7d:74:fc","state":{"outputVolume":0}}}
+                // clang-format on
+                jsonrpcpp::notification_ptr notification = make_shared<jsonrpcpp::Notification>(
+                    "Client.OnStateChanged", jsonrpcpp::Parameter("id", streamSession->clientId, "state", clientInfo->state));
+                controlServer_->send(notification->to_json().dump());
+            }
+        }
     }
     else if (baseMessage.type == message_type::kHello)
     {
@@ -369,6 +397,8 @@ void Server::onMessageReceived(const std::shared_ptr<StreamSession>& streamSessi
         {
             client->config.volume.percent = settings_.streamingclient.initialVolume;
         }
+        // The state is what the client says in this connection: it reports again after its Hello
+        client->state = json::object();
 
         LOG(DEBUG, LOG_TAG) << "Sending ServerSettings to " << streamSession->clientId << "\n";
         auto serverSettings = make_shared<msg::ServerSettings>();
@@ -376,6 +406,9 @@ void Server::onMessageReceived(const std::shared_ptr<StreamSession>& streamSessi
         serverSettings->setMuted(client->config.volume.muted || group->muted);
         serverSettings->setLatency(client->config.latency);
         serverSettings->setBufferMs(settings_.stream.bufferMs);
+        if (!client->config.channel.empty())
+            serverSettings->setChannel(client->config.channel);
+        serverSettings->setAcceptsClientState();
         serverSettings->refersTo = helloMsg.id;
         streamSession->send(serverSettings);
 

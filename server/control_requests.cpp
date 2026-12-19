@@ -107,6 +107,7 @@ ControlRequestFactory::ControlRequestFactory(const Server& server)
     add_request(std::make_shared<ClientSetVolumeRequest>(server));
     add_request(std::make_shared<ClientSetLatencyRequest>(server));
     add_request(std::make_shared<ClientSetNameRequest>(server));
+    add_request(std::make_shared<ClientSetChannelRequest>(server));
 
     // Group requests
     add_request(std::make_shared<GroupGetStatusRequest>(server));
@@ -181,6 +182,9 @@ void ClientRequest::updateClient(const jsonrpcpp::request_ptr& request)
         GroupPtr group = Config::instance().getGroupFromClient(clientInfo);
         serverSettings->setMuted(clientInfo->config.volume.muted || group->muted);
         serverSettings->setLatency(clientInfo->config.latency);
+        if (!clientInfo->config.channel.empty())
+            serverSettings->setChannel(clientInfo->config.channel);
+        serverSettings->setAcceptsClientState();
         session->send(serverSettings);
     }
 }
@@ -318,6 +322,45 @@ Request::Description ClientSetNameRequest::description() const
 }
 
 
+
+ClientSetChannelRequest::ClientSetChannelRequest(const Server& server) : ClientRequest(server, "Client.SetChannel")
+{
+}
+
+void ClientSetChannelRequest::execute(const jsonrpcpp::request_ptr& request, AuthInfo& authinfo, const OnResponse& on_response)
+{
+    // clang-format off
+    // Request:      {"id":6,"jsonrpc":"2.0","method":"Client.SetChannel","params":{"id":"00:21:6a:7d:74:fc#2","channel":"left"}}
+    // Response:     {"id":6,"jsonrpc":"2.0","result":{"channel":"left"}}
+    // Notification: {"jsonrpc":"2.0","method":"Client.OnChannelChanged","params":{"id":"00:21:6a:7d:74:fc#2","channel":"left"}}
+    // clang-format on
+
+    checkParams(request, {"channel"});
+
+    std::ignore = authinfo;
+    auto channel = request->params().get<std::string>("channel");
+    // Empty: no channel set any more. The server then sends none and the client keeps the one it has.
+    if (!channel.empty() && (channel != "stereo") && (channel != "left") && (channel != "right"))
+        throw jsonrpcpp::InvalidParamsException("Channel must be one of 'stereo', 'left', 'right' or empty", request->id());
+    auto client_info = getClient(request);
+    client_info->config.channel = channel;
+    Json result;
+    result["channel"] = client_info->config.channel;
+
+    auto response = std::make_shared<jsonrpcpp::Response>(*request, result);
+    auto notification = std::make_shared<jsonrpcpp::Notification>("Client.OnChannelChanged",
+                                                                  jsonrpcpp::Parameter("id", client_info->id, "channel", client_info->config.channel));
+    on_response(std::move(response), std::move(notification));
+    updateClient(request);
+}
+
+Request::Description ClientSetChannelRequest::description() const
+{
+    return {"Set the playback channel of a client",
+            {{"id", Description::Type::string, "client id"}, {"channel", Description::Type::string, "'stereo', 'left', 'right' or empty for none"}}};
+}
+
+
 ///////////////////////////////////////// Group requests //////////////////////////////////////////
 
 
@@ -426,6 +469,9 @@ void GroupSetMuteRequest::execute(const jsonrpcpp::request_ptr& request, AuthInf
             GroupPtr group = Config::instance().getGroupFromClient(client);
             serverSettings->setMuted(client->config.volume.muted || group->muted);
             serverSettings->setLatency(client->config.latency);
+            if (!client->config.channel.empty())
+                serverSettings->setChannel(client->config.channel);
+            serverSettings->setAcceptsClientState();
             session->send(serverSettings);
         }
     }

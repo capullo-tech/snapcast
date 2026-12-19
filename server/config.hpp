@@ -154,6 +154,7 @@ struct ClientConfig : public JsonConfigItem
         volume.fromJson(j["volume"]);
         latency = jGet<int32_t>(j, "latency", 0);
         instance = jGet<size_t>(j, "instance", 1);
+        channel = jGet<std::string>(j, "channel", "");
     }
 
     json toJson() override
@@ -163,6 +164,8 @@ struct ClientConfig : public JsonConfigItem
         j["volume"] = volume.toJson();
         j["latency"] = latency;
         j["instance"] = instance;
+        if (!channel.empty())
+            j["channel"] = channel;
         return j;
     }
 
@@ -170,6 +173,9 @@ struct ClientConfig : public JsonConfigItem
     Volume volume;      ///< client volume
     int32_t latency{0}; ///< additional latency
     size_t instance{1}; ///< instance id
+    /// playback channel set by a controller: "stereo", "left" or "right"; empty: none set,
+    /// the client keeps its own
+    std::string channel;
 };
 
 
@@ -271,6 +277,8 @@ struct ClientInfo : public JsonConfigItem
         j["lastSeen"]["sec"] = lastSeen.tv_sec;
         j["lastSeen"]["usec"] = lastSeen.tv_usec;
         j["connected"] = connected;
+        if (!state.empty())
+            j["state"] = state;
         return j;
     }
 
@@ -280,6 +288,9 @@ struct ClientInfo : public JsonConfigItem
     ClientConfig config;   ///< Client config
     timeval lastSeen;      ///< last online
     bool connected{false}; ///< connected to server?
+    /// what the client reported about itself in this connection (@see msg::ClientInfo);
+    /// not read from the config file: it is gone when the client is
+    json state = json::object();
 };
 
 

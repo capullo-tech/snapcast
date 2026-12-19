@@ -301,6 +301,56 @@ void Controller::setOutputLatencyHint(int ms)
 }
 
 
+bool Controller::setClientState(const std::string& state_json)
+{
+    json state = json::parse(state_json, nullptr, false);
+    if (!state.is_object())
+        return false;
+    {
+        std::lock_guard<std::mutex> lock(client_state_mutex_);
+        client_state_ = std::move(state);
+    }
+    boost::asio::post(io_context_, [this] { sendClientState(); });
+    return true;
+}
+
+
+void Controller::sendClientState()
+{
+    // An older server takes every ClientInfo for a volume and would reset this client's
+    if (stopping_ || !clientConnection_ || !serverSettings_ || !serverSettings_->acceptsClientState())
+        return;
+    std::optional<json> state;
+    {
+        std::lock_guard<std::mutex> lock(client_state_mutex_);
+        state = client_state_;
+    }
+    if (!state)
+        return;
+    LOG(INFO, LOG_TAG) << "Sending client state: " << state->dump() << "\n";
+    clientConnection_->send(std::make_shared<msg::ClientInfo>(*state), [this](const boost::system::error_code& ec)
+    {
+        // Not sent: it goes out again after the next Hello
+        if (ec && !stopping_)
+            LOG(WARNING, LOG_TAG) << "Failed to send client state, error: " << ec.message() << "\n";
+    });
+}
+
+
+void Controller::applyServerChannel()
+{
+    auto channel = serverSettings_->getChannel();
+    if (!channel)
+        return;
+    if (*channel == "stereo")
+        setChannelMode(0);
+    else if (*channel == "left")
+        setChannelMode(1);
+    else if (*channel == "right")
+        setChannelMode(2);
+}
+
+
 void Controller::resetPlayer()
 {
     std::unique_ptr<player::Player> old_player;
@@ -388,11 +438,13 @@ void Controller::getNextMessage()
         {
             serverSettings_ = msg::message_cast<msg::ServerSettings>(std::move(response));
             LOG(INFO, LOG_TAG) << "ServerSettings - buffer: " << serverSettings_->getBufferMs() << ", latency: " << serverSettings_->getLatency()
-                               << ", volume: " << serverSettings_->getVolume() << ", muted: " << serverSettings_->isMuted() << "\n";
+                               << ", volume: " << serverSettings_->getVolume() << ", muted: " << serverSettings_->isMuted()
+                               << ", channel: " << serverSettings_->getChannel().value_or("-") << "\n";
             if (stream_)
             {
                 stream_->setBufferLen(std::max(0, serverSettings_->getBufferMs() - serverSettings_->getLatency() - settings_.player.latency));
             }
+            applyServerChannel();
             std::lock_guard<std::mutex> lock(player_mutex_);
             if (player_)
             {
@@ -774,9 +826,12 @@ void Controller::worker()
 
                     serverSettings_ = msg::message_cast<msg::ServerSettings>(std::move(response));
                     LOG(INFO, LOG_TAG) << "ServerSettings - buffer: " << serverSettings_->getBufferMs() << ", latency: " << serverSettings_->getLatency()
-                                       << ", volume: " << serverSettings_->getVolume() << ", muted: " << serverSettings_->isMuted() << "\n";
+                                       << ", volume: " << serverSettings_->getVolume() << ", muted: " << serverSettings_->isMuted()
+                                       << ", channel: " << serverSettings_->getChannel().value_or("-") << "\n";
+                    applyServerChannel();
 
                     notifyState(State::kConnected, "");
+                    sendClientState();
 
                     // Do initial time sync with the server
                     sendTimeSyncMessage(50);

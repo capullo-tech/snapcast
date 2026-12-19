@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 
 
@@ -78,6 +79,12 @@ public:
     /// Output latency of the current route after the platform mixer, in ms (-1 = unknown),
     /// for players that cannot read a presentation timestamp (oboe on OpenSL ES)
     void setOutputLatencyHint(int ms);
+    /// Tell the server what this device is doing: @p state_json is a JSON object (e.g. its
+    /// output volume and route) that the server keeps for its controllers without reading it.
+    /// It is kept here and sent again after every connect, and only to a server that announced
+    /// it takes one. Callable from any thread.
+    /// @return false if @p state_json is no JSON object
+    bool setClientState(const std::string& state_json);
     /// Register state transition callback
     void setStateCallback(StateCallback callback);
     /// Register 1 Hz sync stats callback
@@ -104,6 +111,10 @@ private:
 
     void getNextMessage();
     void sendTimeSyncMessage(int quick_syncs);
+    /// Send the client state, if there is one and the server takes it. On the io_context only.
+    void sendClientState();
+    /// Take the channel the server set for this client, if it set one
+    void applyServerChannel();
 
     boost::asio::io_context& io_context_;
 #ifdef HAS_OPENSSL
@@ -127,6 +138,8 @@ private:
     std::atomic<bool> pcm_tap_armed_{false};
     std::mutex player_mutex_;
     std::mutex callback_mutex_;
+    std::mutex client_state_mutex_;
+    std::optional<json> client_state_;
     StateCallback state_callback_;
     StatsCallback stats_callback_;
     PcmTapCallback pcm_tap_callback_;
