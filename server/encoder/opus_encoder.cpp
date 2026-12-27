@@ -50,7 +50,7 @@ void assign(void* pointer, T val)
 } // namespace
 
 
-OpusEncoder::OpusEncoder(std::string codecOptions) : Encoder(std::move(codecOptions)), enc_(nullptr), remainder_max_size_(0)
+OpusEncoder::OpusEncoder(std::string codecOptions) : Encoder(std::move(codecOptions)), enc_(nullptr)
 {
     headerChunk_ = make_unique<msg::CodecHeader>("opus");
 }
@@ -169,70 +169,70 @@ void OpusEncoder::initEncoder()
     assign(payload + 8, SWAP_16(sampleFormat_.bits()));
     assign(payload + 10, SWAP_16(sampleFormat_.channels()));
 
-    remainder_ = std::make_unique<msg::PcmChunk>(sampleFormat_, min_chunk_size);
-    remainder_max_size_ = remainder_->payloadSize;
-    remainder_->payloadSize = 0;
+    pending_.clear();
+    pending_.reserve(static_cast<size_t>(60 * sampleFormat_.msRate() * sampleFormat_.frameSize()) * 2);
 }
 
 
-// Opus encoder can only handle chunk sizes of:
+// Opus encoder supports frame durations of:
 //   5,  10,  20,   40,   60 ms
-// 240, 480, 960, 1920, 2880 frames
-// We will split the chunk into encodable sizes and store any remaining data in the remainder_ buffer
-// and encode the buffer content in the next iteration
+// 240, 480, 960, 1920, 2880 frames at 48 kHz.
+// Accumulate resampled PCM into pending_ and emit frames matching the input chunk duration
+// (snapped to 60/40/20/10 ms) so 44.1 -> 48 kHz resampling never traps the encoder in 10 ms framing.
 void OpusEncoder::encode(const msg::PcmChunk& chunk)
 {
-    // chunk =
-    // resampler_->resample(std::make_shared<msg::PcmChunk>(chunk)).get();
-    auto in = std::make_shared<msg::PcmChunk>(chunk);
-    auto out = resampler_->resample(in); //, std::chrono::milliseconds(20));
-    if (out == nullptr)
+    auto out = resampler_->resample(chunk);
+    if (out == nullptr || out->payloadSize == 0)
         return;
-    // chunk = out.get();
 
-    // LOG(TRACE, LOG_TAG) << "encode " << chunk->duration<std::chrono::milliseconds>().count() << "ms\n";
-    uint32_t offset = 0;
+    const double input_ms = chunk.durationMs();
+    const size_t min_frame_ms = (input_ms < 19.5) ? min_chunk_size : 20;
+    const size_t min_frame_bytes = static_cast<size_t>(min_frame_ms * sampleFormat_.msRate() * sampleFormat_.frameSize());
 
-    // check if there is something left from the last call to encode and fill the remainder buffer to
-    // an encodable size of 10ms (min_chunk_size)
-    if (remainder_->payloadSize > 0)
+    // Fast path: nothing pending and input is already a valid Opus frame duration (e.g. native 48 kHz).
+    if (pending_.empty())
     {
-        offset = std::min(static_cast<uint32_t>(remainder_max_size_ - remainder_->payloadSize), out->payloadSize);
-        memcpy(remainder_->payload + remainder_->payloadSize, out->payload, offset);
-        // LOG(TRACE, LOG_TAG) << "remainder buffer size: " << remainder_->payloadSize << "/" << remainder_max_size_ << ", appending " << offset << " bytes\n";
-        remainder_->payloadSize += offset;
-
-        if (remainder_->payloadSize < remainder_max_size_)
+        for (const size_t duration : {static_cast<size_t>(60), static_cast<size_t>(40), static_cast<size_t>(20), static_cast<size_t>(min_chunk_size)})
         {
-            LOG(DEBUG, LOG_TAG) << "not enough data to encode (" << remainder_->payloadSize << " of " << remainder_max_size_ << " bytes)" << "\n";
-            return;
+            if (duration < min_frame_ms)
+                break;
+            const size_t bytes = static_cast<size_t>(duration * sampleFormat_.msRate() * sampleFormat_.frameSize());
+            if (out->payloadSize == bytes)
+            {
+                encode(out->format, out->payload, bytes);
+                return;
+            }
         }
-        encode(out->format, remainder_->payload, remainder_->payloadSize);
-        remainder_->payloadSize = 0;
     }
 
-    // encode greedy 60ms, 40ms, 20ms, 10ms chunks
-    std::vector<size_t> chunk_durations{60, 40, 20, min_chunk_size};
-    for (const auto duration : chunk_durations)
+    const size_t old_size = pending_.size();
+    pending_.resize(old_size + out->payloadSize);
+    memcpy(pending_.data() + old_size, out->payload, out->payloadSize);
+
+    // Emit greedy 60 / 40 / 20 ms frames (never dropping to 10 ms on >= 20 ms streams).
+    // For 40 ms @ 44.1 kHz, tick 1 emits a 20 ms frame immediately (avoiding a 40 ms startup stall)
+    // and steady-state ticks emit clean 40 ms frames while holding < 20 ms in pending_.
+    size_t offset = 0;
+    for (const size_t duration : {static_cast<size_t>(60), static_cast<size_t>(40), static_cast<size_t>(20), static_cast<size_t>(min_chunk_size)})
     {
-        auto ms2bytes = [this](size_t ms) { return (ms * sampleFormat_.msRate() * sampleFormat_.frameSize()); };
-        uint32_t bytes = ms2bytes(duration);
-        while (out->payloadSize - offset >= bytes)
+        if (duration < min_frame_ms)
+            break;
+        const size_t bytes = static_cast<size_t>(duration * sampleFormat_.msRate() * sampleFormat_.frameSize());
+        while (pending_.size() - offset >= bytes)
         {
-            // LOG(TRACE, LOG_TAG) << "encoding " << duration << "ms (" << bytes << "), offset: " << offset << ", chunk size: " << chunk->payloadSize - offset
-            // << "\n";
-            encode(out->format, out->payload + offset, bytes);
+            encode(out->format, pending_.data() + offset, bytes);
             offset += bytes;
         }
-        if (out->payloadSize == offset)
+        if (pending_.size() - offset < min_frame_bytes)
             break;
     }
 
-    // something is left (must be less than min_chunk_size (10ms))
-    if (out->payloadSize > offset)
+    if (offset > 0)
     {
-        memcpy(remainder_->payload + remainder_->payloadSize, out->payload + offset, out->payloadSize - offset);
-        remainder_->payloadSize = out->payloadSize - offset;
+        const size_t remaining = pending_.size() - offset;
+        if (remaining > 0)
+            memmove(pending_.data(), pending_.data() + offset, remaining);
+        pending_.resize(remaining);
     }
 }
 

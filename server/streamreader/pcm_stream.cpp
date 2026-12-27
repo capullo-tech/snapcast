@@ -61,6 +61,9 @@ PcmStream::PcmStream(PcmStream::Listener* pcmListener, boost::asio::io_context& 
         throw SnapException("Stream URI must have a name");
     name_ = uri_.query[kUriName];
 
+    if (uri_.query.find(kUriChunkMs) != uri_.query.end())
+        chunk_ms_ = std::max<size_t>(1, cpt::stoul(uri_.query[kUriChunkMs]));
+
     if (uri_.query.find(kUriSampleFormat) == uri_.query.end())
         throw SnapException("Stream URI must have a sampleformat");
     sampleFormat_ = SampleFormat(uri_.query[kUriSampleFormat]);
@@ -81,9 +84,6 @@ PcmStream::PcmStream(PcmStream::Listener* pcmListener, boost::asio::io_context& 
         throw SnapException("External control scripts are not supported when BUILD_WITH_SUBPROCESS_STREAMS=OFF");
 #endif
     }
-
-    if (uri_.query.find(kUriChunkMs) != uri_.query.end())
-        chunk_ms_ = cpt::stoul(uri_.query[kUriChunkMs]);
 
     double silence_threshold_percent = 0.;
     try
