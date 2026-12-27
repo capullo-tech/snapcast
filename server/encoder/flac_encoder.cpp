@@ -111,13 +111,13 @@ void FlacEncoder::encode(const msg::PcmChunk& chunk)
     {
         auto* buffer = reinterpret_cast<FLAC__int8*>(chunk.payload);
         for (int i = 0; i < samples; i++)
-            pcmBuffer_[i] = clip(-128, 127, static_cast<FLAC__int32>(buffer[i]));
+            pcmBuffer_[i] = static_cast<FLAC__int32>(buffer[i]);
     }
     else if (sampleFormat_.sampleSize() == 2)
     {
         auto* buffer = reinterpret_cast<FLAC__int16*>(chunk.payload);
         for (int i = 0; i < samples; i++)
-            pcmBuffer_[i] = clip(-32768, 32767, static_cast<FLAC__int32>(buffer[i]));
+            pcmBuffer_[i] = static_cast<FLAC__int32>(buffer[i]);
     }
     else if (sampleFormat_.sampleSize() == 4)
     {
@@ -206,7 +206,9 @@ void FlacEncoder::initEncoder()
     if ((encoder_ = FLAC__stream_encoder_new()) == nullptr)
         throw SnapException("error allocating encoder");
 
-    ok &= FLAC__stream_encoder_set_verify(encoder_, 1);
+    // Disable libFLAC's self-verification decoder in real-time streaming:
+    // verify=1 runs a full internal FLAC decoder on every encoded sample.
+    ok &= FLAC__stream_encoder_set_verify(encoder_, 0);
     // compression levels (0-8):
     // https://xiph.org/flac/api/group__flac__stream__encoder.html#gae49cf32f5256cb47eecd33779493ac85
     // latency:

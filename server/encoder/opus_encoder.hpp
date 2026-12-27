@@ -53,8 +53,7 @@ private:
     void initEncoder() override;
     ::OpusEncoder* enc_;
     std::vector<unsigned char> encoded_;
-    std::unique_ptr<msg::PcmChunk> remainder_;
-    size_t remainder_max_size_;
+    std::vector<char> pending_;
     std::unique_ptr<Resampler> resampler_;
 };
 
